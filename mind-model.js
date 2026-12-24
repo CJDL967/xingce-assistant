@@ -1,0 +1,161 @@
+import { between, shuffle } from "./reasoning.js";
+
+export const mindGroups = [
+  ["找数能力", { schulte: "舒尔特方格", rolling: "滚动舒尔特", text: "文字找差" }],
+  ["推理能力", { sudoku: "数独", guess: "猜数字", twentyfour: "24点" }],
+  ["工作记忆", { memory: "瞬间记忆", flash: "闪电心算" }],
+  ["注意力", { stroop: "斯特鲁普", rotate: "图形旋转" }],
+];
+
+export const mindNames = Object.assign({}, ...mindGroups.map(([, games]) => games));
+export const schulteLevels = ["基础", "进阶", "专业", "专家", "大师", "精英", "极限"];
+export const tiles = (size, random) => shuffle(Array.from({ length: size * size }, (_, i) => i + 1), random);
+
+export function rollingHit(numbers, index, next) {
+  if (numbers[index] !== next) return false;
+  numbers[index] += numbers.length;
+  return true;
+}
+
+export const validGuess = value => /^\d{4}$/.test(value) && new Set(value).size === 4;
+export const secretDigits = random => shuffle(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"], random).slice(0, 4).join("");
+
+export function compareGuess(secret, guess) {
+  if (!validGuess(secret) || !validGuess(guess)) throw new Error("请输入四个互不重复的数字。");
+  const a = [...guess].filter((digit, index) => secret[index] === digit).length;
+  return { a, b: [...guess].filter(digit => secret.includes(digit)).length - a };
+}
+
+export function fraction(n, d = 1) {
+  if (d === 0) return null;
+  let a = Math.abs(n);
+  let b = Math.abs(d);
+  while (b) [a, b] = [b, a % b];
+  return { n: n / a * Math.sign(d), d: Math.abs(d) / a };
+}
+
+export function combine(left, right, op) {
+  const { n: a, d: b } = left;
+  const { n: c, d } = right;
+  switch (op) {
+    case "+": return fraction(a * d + c * b, b * d);
+    case "−": return fraction(a * d - c * b, b * d);
+    case "×": return fraction(a * c, b * d);
+    case "÷": return fraction(a * d, b * c);
+    default: return null;
+  }
+}
+
+export const writeFraction = ({ n, d }) => d === 1 ? String(n) : `${n}/${d}`;
+export const operations = ["+", "−", "×", "÷"];
+
+export function solution24(cards) {
+  function solve(items) {
+    if (items.length === 1) return items[0].n === items[0].d * 24 ? items[0].text : null;
+    for (let i = 0; i < items.length; i++) for (let j = 0; j < items.length; j++) {
+      if (i === j) continue;
+      for (const op of operations) {
+        if ((op === "+" || op === "×") && i > j) continue;
+        const value = combine(items[i], items[j], op);
+        if (!value) continue;
+        const rest = items.filter((_, ix) => ix !== i && ix !== j);
+        const result = solve([...rest, { ...value, text: `(${items[i].text} ${op} ${items[j].text})` }]);
+        if (result) return result;
+      }
+    }
+    return null;
+  }
+  return solve(cards.map(n => ({ ...fraction(n), text: String(n) })));
+}
+
+export function puzzle24(mode, { random = Math.random, previous = "" } = {}) {
+  const challenge = mode === "challenge";
+  for (let tries = 0; tries < 60; tries++) {
+    const cards = Array.from({ length: 4 }, () => between(1, 9, random));
+    if (challenge) cards[0] = between(10, 18, random);
+    const values = shuffle(cards, random);
+    const key = [...values].sort((a, b) => a - b).join(",");
+    if (key === previous) continue;
+    const hint = solution24(values);
+    if (hint) return { values, key, hint };
+  }
+  const alternatives = challenge ? [[12, 2, 3, 3], [10, 2, 4, 4]] : [[3, 3, 8, 8], [4, 4, 4, 4]];
+  const values = alternatives.find(items => [...items].sort((a, b) => a - b).join(",") !== previous && solution24(items)) ?? alternatives[0];
+  return { values, key: [...values].sort((a, b) => a - b).join(","), hint: solution24(values) };
+}
+
+export function sudokuSolutions(input, limit = 2) {
+  const board = [...input];
+  const related = (index, i) => Math.floor(index / 4) === Math.floor(i / 4) || index % 4 === i % 4 ||
+    Math.floor(index / 8) === Math.floor(i / 8) && Math.floor(index % 4 / 2) === Math.floor(i % 4 / 2);
+  function solve() {
+    const vacancy = board.indexOf(0);
+    if (vacancy === -1) return 1;
+    let total = 0;
+    for (let value = 1; value <= 4 && total < limit; value++) {
+      if (board.some((cell, index) => cell === value && related(vacancy, index))) continue;
+      board[vacancy] = value;
+      total += solve();
+      board[vacancy] = 0;
+    }
+    return total;
+  }
+  return board.some((value, index) => value && board.some((other, i) => i !== index && other === value && related(index, i))) ? 0 : solve();
+}
+
+export function sudoku(random = Math.random) {
+  const digits = shuffle([1, 2, 3, 4], random);
+  const rows = [0, 1, 2, 3];
+  const order = random() < .5 ? rows : [2, 3, 0, 1];
+  const answer = order.flatMap(row => rows.map(column => digits[(row * 2 + Math.floor(row / 2) + column) % 4]));
+  const givens = [...answer];
+  for (const cell of shuffle(rows.flatMap(row => rows.map(column => row * 4 + column)), random)) {
+    if (givens.filter(Boolean).length <= 7) break;
+    givens[cell] = 0;
+    if (sudokuSolutions(givens) !== 1) givens[cell] = answer[cell];
+  }
+  return { answer, givens };
+}
+
+export const inkColors = {
+  red: "红", blue: "蓝", green: "绿", purple: "紫", orange: "橙",
+};
+const characters = [["未", "末"], ["己", "已"], ["刀", "刃"], ["土", "士"], ["木", "本"], ["日", "曰"], ["牛", "午"], ["千", "干"]];
+
+export function spotQuestion(random = Math.random) {
+  const [regular, odd] = characters[between(0, characters.length - 1, random)];
+  const answer = between(0, 19, random);
+  return { answer, cells: Array.from({ length: 20 }, (_, i) => i === answer ? odd : regular) };
+}
+
+export function mentalQuestion(random = Math.random) {
+  const numbers = [between(10, 35, random), -between(1, 9, random), between(3, 18, random), between(5, 25, random)];
+  return { numbers: shuffle(numbers, random), answer: numbers.reduce((a, b) => a + b, 0) };
+}
+
+export function stroopQuestion(random = Math.random) {
+  const colors = shuffle(Object.keys(inkColors), random);
+  return { answer: colors[0], word: colors[random() < .5 ? 0 : 1] };
+}
+
+export function rotateClockwise(pattern) {
+  return pattern.map((_, i) => pattern[(2 - i % 3) * 3 + Math.floor(i / 3)]);
+}
+
+export function rotationQuestion(random = Math.random) {
+  for (let tries = 0; tries < 50; tries++) {
+    const shape = shuffle([1, 1, 1, 1, 0, 0, 0, 0, 0], random);
+    const first = rotateClockwise(shape);
+    const second = rotateClockwise(first);
+    const third = rotateClockwise(second);
+    const patterns = [first, second, third, shape];
+    if (new Set(patterns.map(item => item.join(""))).size === 4) return { shape, answer: first, options: shuffle(patterns, random) };
+  }
+  const shape = [1, 1, 1, 0, 0, 1, 0, 0, 0];
+  const answer = rotateClockwise(shape);
+  return { shape, answer, options: [shape, answer, rotateClockwise(answer), rotateClockwise(rotateClockwise(answer))] };
+}
+
+export function memoryHit(board, index, next) {
+  return board[index] === next;
+}

@@ -1,0 +1,67 @@
+import { mindNames } from "./mind-model.js";
+
+const name = `xingce-assistant:activities:${new URL("./", import.meta.url).pathname}`;
+const modeKeys = { schulte: ["3", "4", "5", "6", "7", "8", "9"], memory: ["3", "4", "5"], twentyfour: ["normal", "challenge"] };
+
+export function validActivity(entry) {
+  const count = (value, max) => Number.isSafeInteger(value) && value >= 0 && value <= max;
+  return entry && typeof entry.id === "string" && entry.id.length > 0 && entry.id.length <= 100 &&
+    Object.hasOwn(mindNames, entry.game) && (modeKeys[entry.game] ?? ["standard"]).includes(entry.mode) &&
+    count(entry.at, 8.64e15) && count(entry.elapsed, Number.MAX_SAFE_INTEGER) &&
+    count(entry.total, 10000) && count(entry.score, 10000) &&
+    typeof entry.passed === "boolean" && (entry.total === 0 || entry.score <= entry.total);
+}
+
+let database;
+function connection() {
+  database ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("activities", { keyPath: "id" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }).catch(error => {
+    database = undefined;
+    throw error;
+  });
+  return database;
+}
+
+export async function readActivities() {
+  const db = await connection();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction("activities").objectStore("activities").getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function storeActivities(items) {
+  if (items.length === 0) return 0;
+  const db = await connection();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("activities", "readwrite");
+    const store = transaction.objectStore("activities");
+    let count = 0;
+    transaction.oncomplete = () => resolve(count);
+    transaction.onabort = () => reject(transaction.error);
+    for (const item of items) {
+      const request = store.add(item);
+      request.onsuccess = () => count++;
+      request.onerror = event => {
+        if (request.error.name === "ConstraintError") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
+    }
+  });
+}
+
+export function bestTimes(entries, game, mode, today = new Date()) {
+  const matches = entries.filter(entry => entry.game === game && entry.mode === mode && entry.passed);
+  const best = list => list.length ? Math.min(...list.map(entry => entry.elapsed)) : null;
+  return {
+    best: best(matches),
+    today: best(matches.filter(entry => new Date(entry.at).toDateString() === today.toDateString())),
+  };
+}

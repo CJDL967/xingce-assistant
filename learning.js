@@ -1,0 +1,205 @@
+import { validActivity } from "./activities.js";
+import { topics } from "./questions.js";
+
+export const schemaVersion = 1;
+
+export function isCorrect(question, selected) {
+  if (question.tolerance === undefined) return selected === question.answer;
+  function scaled(value) {
+    const negative = value.startsWith("-");
+    const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+    const amount = BigInt(whole + fraction.padEnd(20, "0"));
+    return negative ? -amount : amount;
+  }
+  const expected = scaled(question.answer);
+  const guess = scaled(selected);
+  const abs = value => value < 0n ? -value : value;
+  return abs(guess - expected) * 100n <= abs(expected) * BigInt(question.tolerance);
+}
+
+export function summarize(attempts) {
+  const total = attempts.length;
+  const correct = attempts.filter(item => isCorrect(item.question, item.selected)).length;
+  const elapsed = attempts.reduce((sum, item) => sum + item.elapsed, 0);
+  return { total, correct, accuracy: total ? correct / total : null, average: total ? elapsed / total : null, elapsed };
+}
+
+export function wrongQuestions(attempts) {
+  const records = new Map();
+  const sorted = [...attempts].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  for (const attempt of sorted) {
+    const { question } = attempt;
+    const record = records.get(question.key);
+    if (!isCorrect(question, attempt.selected)) {
+      records.set(question.key, { attempt, misses: (record?.misses ?? 0) + 1, resolved: false });
+    } else if (record) {
+      record.resolved = true;
+    }
+  }
+  return [...records.values()].sort((a, b) => b.attempt.at - a.attempt.at);
+}
+
+export function dayKey(date) {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
+}
+
+export function weekActivity(attempts, today = new Date()) {
+  const counts = new Map();
+  for (const { at } of attempts) {
+    const key = dayKey(new Date(at));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + index - 6);
+    return { date, count: counts.get(dayKey(date)) ?? 0 };
+  });
+}
+
+const isText = (value, max = 500) => typeof value === "string" && value.length > 0 && value.length <= max;
+const modes = ["calc", "fill", "practical", "reasoning"];
+const safeNumber = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+
+function validAttempt(item) {
+  const question = item?.question;
+  if (!question || !Object.hasOwn(topics, question.topic) || !isText(question.key, 200) ||
+      !isText(question.prompt) || !isText(question.instruction, 100) || !isText(question.explanation)) return false;
+  if (question.input === "numeric") {
+    if (!isText(question.answer, 20) || !isText(item.selected, 20) ||
+        ![question.answer, item.selected].every(value => /^-?\d+(?:\.\d+)?$/.test(value))) return false;
+  } else if (!Array.isArray(question.options) || ![2, 4].includes(question.options.length) ||
+      !question.options.every(value => isText(value, 80)) || new Set(question.options).size !== question.options.length ||
+      !question.options.includes(question.answer) || !question.options.includes(item.selected)) return false;
+  if (question.tolerance !== undefined && (question.input !== "numeric" || ![1, 2, 3, 5].includes(question.tolerance))) return false;
+  if (question.variant !== undefined && !isText(question.variant, 80)) return false;
+  if (question.formula !== undefined && !isText(question.formula)) return false;
+  if (question.data !== undefined) {
+    const { data } = question;
+    if (!data || !isText(data.title) || !Array.isArray(data.columns) || ![2, 3].includes(data.columns.length) ||
+        !data.columns.every(value => isText(value, 40)) || !Array.isArray(data.rows) ||
+        data.rows.length < 1 || data.rows.length > 12 || !data.rows.every(row => Array.isArray(row) && row.length === data.columns.length &&
+          isText(row[0], 40) && row.slice(1).every(value => typeof value === "number" && Math.abs(value) <= 1e9))) return false;
+  }
+  if (item.run !== undefined) {
+    const run = item.run;
+    if (!run || !isText(run.id, 100) || !modes.includes(run.mode) || !isText(run.label, 180) ||
+        !safeNumber(run.amount, 1, 100) || !safeNumber(run.position, 1, run.amount) ||
+        !safeNumber(run.started, 0, 8.64e15) || !isText(run.settings, 250)) return false;
+  }
+  return isText(item.id, 100) && safeNumber(item.at, 0, 8.64e15) &&
+    safeNumber(item.elapsed, 0, Number.MAX_SAFE_INTEGER);
+}
+
+export function decodeBackup(raw) {
+  let backup;
+  try {
+    backup = JSON.parse(raw);
+  } catch {
+    throw new Error("无法读取 JSON 文件，请选择行测助手导出的备份。");
+  }
+  if (backup?.app !== "xingce-assistant" || backup.version !== schemaVersion ||
+      !Array.isArray(backup.attempts) || !backup.attempts.every(validAttempt)) {
+    throw new Error("备份格式或版本不受支持，学习记录未改动。");
+  }
+  if (backup.activities !== undefined && (!Array.isArray(backup.activities) || !backup.activities.every(validActivity))) {
+    throw new Error("思维训练记录格式不受支持，学习记录未改动。");
+  }
+  return { attempts: backup.attempts, activities: backup.activities ?? [] };
+}
+
+export const parseBackup = raw => decodeBackup(raw).attempts;
+
+export function serializeBackup(attempts, activities = []) {
+  return JSON.stringify({ app: "xingce-assistant", version: schemaVersion, exportedAt: new Date().toISOString(), attempts,
+    ...(activities.length ? { activities } : {}) }, null, 2);
+}
+
+const dbName = `xingce-assistant:${new URL("./", import.meta.url).pathname}`;
+let database;
+
+function storeConnection() {
+  database ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open(dbName, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("attempts", { keyPath: "id" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }).catch(error => {
+    database = undefined;
+    throw error;
+  });
+  return database;
+}
+
+export async function readAttempts() {
+  const db = await storeConnection();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction("attempts").objectStore("attempts").getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function storeAttempts(attempts) {
+  const db = await storeConnection();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("attempts", "readwrite");
+    const store = transaction.objectStore("attempts");
+    let added = 0;
+    transaction.oncomplete = () => resolve(added);
+    transaction.onabort = () => reject(transaction.error);
+    for (const item of attempts) {
+      const request = store.add(item);
+      request.onsuccess = () => added++;
+      request.onerror = event => {
+        if (request.error.name === "ConstraintError") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
+    }
+  });
+}
+
+
+export async function clearPractice(mode) {
+  const db = await storeConnection();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("attempts", "readwrite");
+    const cursor = transaction.objectStore("attempts").openCursor();
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+    cursor.onsuccess = () => {
+      const entry = cursor.result;
+      if (!entry) return;
+      if (entry.value.run?.mode === mode) entry.delete();
+      entry.continue();
+    };
+  });
+}
+
+export function practiceRuns(attempts, mode) {
+  const grouped = new Map();
+  for (const entry of attempts) {
+    const run = entry.run;
+    if (!run || (mode && run.mode !== mode)) continue;
+    if (!grouped.has(run.id)) grouped.set(run.id, { ...run, entries: [] });
+    grouped.get(run.id).entries.push(entry);
+  }
+  return [...grouped.values()].sort((a, b) => b.started - a.started).map(run => ({
+    ...run, entries: run.entries.sort((a, b) => a.run.position - b.run.position),
+  }));
+}
+
+
+export function practiceHistory(attempts, mode, label = "", requested = 1) {
+  const all = practiceRuns(attempts, mode);
+  const matching = label ? all.filter(run => run.label === label) : all;
+  const size = 10;
+  const pages = Math.max(1, Math.ceil(matching.length / size));
+  const page = Math.min(pages, Math.max(1, requested));
+  return {
+    all, matching, page, pages,
+    visible: matching.slice((page - 1) * size, page * size),
+    filteredStats: summarize(matching.flatMap(run => run.entries)),
+    overallStats: summarize(all.flatMap(run => run.entries)),
+  };
+}

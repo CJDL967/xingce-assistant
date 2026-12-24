@@ -1,0 +1,771 @@
+import { analysisTypes, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
+import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
+
+export const migrationPages = ["calc", "fill", "practical", "round", "result", "history", "detail", "one-table"];
+const titles = { calc: "基础计算练习", fill: "资料分析填空题", practical: "资料分析实战题", reasoning: "数字推理专项" };
+const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
+const letters = ["A", "B", "C", "D"];
+const groups = [
+  ["综合", ["comprehensive"]],
+  ["增长相关", ["base", "growth", "points", "compareGrowth", "compareBase", "annual"]],
+  ["比重相关", ["percent", "fractionLow", "fractionHigh", "baseShare", "compareFraction", "mean"]],
+];
+const preferenceKey = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
+
+const option = (key, label, current) => `<option value="${key}" ${String(key) === String(current) ? "selected" : ""}>${label}</option>`;
+const select = (items, current) => Object.entries(items).map(([key, label]) => option(key, label, current)).join("");
+const btn = (action, label, kind = "secondary", extra = "") => `<button class="${kind}" type="button" data-m="${action}" ${extra}>${label}</button>`;
+const link = (hash, label, kind = "secondary") => `<a class="${kind}" href="#${hash}">${label}</a>`;
+const top = (page, copy, back = "home") => `<header class="page-heading"><a class="back-link" href="#${back}">‹ 返回</a><h1 tabindex="-1">${page}</h1><p>${copy}</p></header>`;
+const errorSlot = '<p class="form-error" role="alert"></p>';
+const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
+const dialog = (title, body) => `<dialog class="dialog" id="migration-dialog"><div class="dialog-inner"><h2>${title}</h2>${body}</div></dialog>`;
+const formActions = (ok, label = "确定") => `<div class="action-row">${btn(ok, label, "primary")}${btn("close", "取消")}</div>`;
+const limits = (min, max, value) => `<input type="number" min="${min}" max="${max}" step="1" value="${value}">`;
+
+function loadPreferences() {
+  const preferences = {
+    calc: { selected: "addSub2", amount: "10", customAmount: 10, layout: "forward", pen: false, custom: defaultCustom },
+    fill: { selected: "base", layout: "forward", pen: false, quick: true },
+    practical: { type: "random", difficulty: "normal", amount: "10", customAmount: 10, presentation: "material", pen: false },
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey));
+    for (const key of Object.keys(preferences)) Object.assign(preferences[key], saved?.[key]);
+  } catch {
+    // A private browser window may disable preferences storage.
+  }
+  return preferences;
+}
+
+export function createMigration({ view, escape, time, material, notify, render, attempts, changed }) {
+  const pref = loadPreferences();
+  let round;
+  let resultId;
+  let currentPage;
+  let table;
+  let dialogState;
+  let advance;
+  let timer;
+  const histories = Object.fromEntries(Object.keys(titles).map(mode => [mode, { page: 1, label: "" }]));
+  let historyMode;
+  const alphabetic = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+
+  function savePreferences() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(preferenceKey)) ?? {};
+      localStorage.setItem(preferenceKey, JSON.stringify({ ...saved, ...pref }));
+    } catch { /* Practice remains available. */ }
+  }
+
+  function redraw(focus = false) { render(focus); }
+
+  function message(text, container = view.querySelector("dialog[open]") ?? view) {
+    const slot = container.querySelector(".form-error");
+    if (slot) slot.textContent = text;
+    else notify(text);
+  }
+
+  function show(title, body, state) {
+    view.querySelector("dialog")?.remove();
+    view.insertAdjacentHTML("beforeend", dialog(title, body));
+    dialogState = state;
+    const modal = view.querySelector("dialog");
+    modal.showModal();
+    return modal;
+  }
+
+  function close() {
+    view.querySelector("dialog")?.close();
+    dialogState = undefined;
+  }
+
+  function configure(page) {
+    const values = pref[page];
+    const practical = page === "practical";
+    const calc = page === "calc";
+    const header = top(titles[page], calc ? "选题型、设定题量，开始计时练习。" :
+      practical ? "按题型、难度和资料呈现方式生成练习。" : "选择公式练习，或用一表通集中计算。");
+    const cards = keys => `<div class="preset-grid">${keys.map(key => {
+      const label = (calc ? presets : analysisTypes)[key];
+      return btn("preset", label, "preset", `data-value="${key}" aria-pressed="${values.selected === key}"`);
+    }).join("")}</div>`;
+    const amount = calc ? { 10: "快速（10题）", 15: "正常（15题）", custom: "自定义（5–100题）" } :
+      { 5: "5 题", 10: "10 题", 15: "15 题", 20: "20 题", 25: "25 题", custom: "自定义（1–50题）" };
+    const selectField = (name, label, options) => field(label, `<select name="${name}" data-pref>${select(options, values[name])}</select>`);
+    const check = (name, label) => `<label class="checkbox"><input name="${name}" type="checkbox" data-pref ${values[name] ? "checked" : ""}> ${label}</label>`;
+    const customDescription = values.custom?.kind === "power"
+      ? `幂运算 · ${values.custom.powers.map(value => value === 2 ? "平方" : "立方").join("、")} · ${values.custom.baseMode === "range" ? `底数 ${values.custom.baseMin} 至 ${values.custom.baseMax}` : `底数 ${values.custom.baseDigits} 位`}`
+      : values.custom ? `首数 ${values.custom.digits} 位 · ${values.custom.operations.join("、")} · 第二个数 ${values.custom.mode === "fixed" ? values.custom.fixed : values.custom.mode === "range" ? `${values.custom.min} 至 ${values.custom.max}` : `${values.custom.secondDigits} 位`}` : "";
+    return `${header}${practical ? "" : `<section class="surface config-panel">
+      <h2>题型</h2>${calc ? cards(Object.keys(presets)) : groups.map(([label, keys]) => `<h3>${label}</h3>${cards(keys)}`).join("")}
+      ${calc && values.selected === "custom" ? `<p class="muted">${escape(customDescription)}</p>` : ""}
+      ${calc && ["times11", "times15"].includes(values.selected) ? '<p class="muted">两位数固定乘法共有 90 道不同的算式，超过 90 题后会出现重复题。</p>' : ""}
+      </section>`}
+      <section class="surface config-panel"><h2>练习设置</h2><div class="fields">
+      ${practical ? selectField("type", "题型", practicalTypes) + selectField("difficulty", "难度", difficultyLabels) +
+        selectField("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) : selectField("layout", "键盘排列", layouts)}
+      ${calc || practical ? selectField("amount", "题量", amount) : `<p class="muted">${["annual", "mean"].includes(values.selected) ? "5 题" : values.selected === "comprehensive" ? "按表格字段填写" : "10 题"}</p>`}
+      ${values.amount === "custom" ? field("自定义题量", limits(calc ? 5 : 1, calc ? 100 : 50, values.customAmount)
+        .replace("<input ", '<input data-pref name="customAmount" ')) : ""}
+      </div><div class="action-row">${check("pen", "触控笔模式")}${page === "fill" ? check("quick", "快速反馈") : ""}</div>
+      <p class="pending">${calc ? "N-back 关闭 · 行为待核验。" : practical ? "出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。"}</p>
+      <div class="action-row">${btn("start", practical ? "开始答题" : "开始练习", "primary")}
+      ${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</section>`;
+  }
+
+  function customDialog(draft) {
+    const state = { draft };
+    const body = `<div class="segmented" role="group" aria-label="运算方式">
+      ${btn("custom-tab", "标准运算", "", `data-value="standard" aria-pressed="${draft.kind !== "power"}"`)}
+      ${btn("custom-tab", "幂运算", "", `data-value="power" aria-pressed="${draft.kind === "power"}"`)}
+      </div><form id="custom-form"><div class="fields">${draft.kind === "power" ?
+        field("底数设置", `<select name="baseMode">${select({ range: "按范围", digits: "按位数" }, draft.baseMode)}</select>`) +
+        field("最小值", `<input name="baseMin" type="number" value="${draft.baseMin}">`) +
+        field("最大值", `<input name="baseMax" type="number" value="${draft.baseMax}">`) +
+        field("底数位数", `<select name="baseDigits">${select({ 1: "1 位", 2: "2 位", 3: "3 位" }, draft.baseDigits)}</select>`) :
+        field("第一个数的位数", `<select name="digits">${select({ 1: "1 位", 2: "2 位", 3: "3 位", 4: "4 位" }, draft.digits)}</select>`) +
+        field("第二个数", `<select name="mode">${select({ digits: "随机位数", fixed: "固定数字", range: "随机范围" }, draft.mode)}</select>`) +
+        field("随机位数", `<select name="secondDigits">${select({ 1: "1 位", 2: "2 位", 3: "3 位", 4: "4 位" }, draft.secondDigits)}</select>`) +
+        field("固定数字", `<input name="fixed" type="number" value="${draft.fixed}">`) +
+        field("随机范围下限", `<input name="min" type="number" value="${draft.min}">`) +
+        field("随机范围上限", `<input name="max" type="number" value="${draft.max}">`)}
+      </div><fieldset class="op-list"><legend>运算类型</legend>${(draft.kind === "power" ? [2, 3] : ["+", "−", "×", "÷"]).map(value =>
+        `<label><input type="checkbox" name="operation" value="${value}" ${(draft.kind === "power" ? draft.powers : draft.operations).includes(value) ? "checked" : ""}>
+        ${value === 2 ? "平方" : value === 3 ? "立方" : value}</label>`).join("")}</fieldset></form>
+      <p class="pending">参数边界及出题规则待原版核验。</p>${errorSlot}${formActions("custom-save")}`;
+    show("自定义运算", body, state);
+    updateCustomFields();
+  }
+
+  function updateCustomFields() {
+    const form = view.querySelector("#custom-form");
+    const names = form.elements;
+    if (names.mode) {
+      for (const [name, mode] of Object.entries({ secondDigits: "digits", fixed: "fixed", min: "range", max: "range" })) {
+        names[name].closest("label").hidden = names.mode.value !== mode;
+      }
+    } else {
+      for (const name of ["baseMin", "baseMax", "baseDigits"]) {
+        names[name].closest("label").hidden = names.baseMode.value !== (name === "baseDigits" ? "digits" : "range");
+      }
+    }
+  }
+
+  function readCustom() {
+    const data = new FormData(view.querySelector("#custom-form"));
+    const draft = { ...dialogState.draft };
+    const numeric = ["digits", "secondDigits", "fixed", "min", "max", "baseMin", "baseMax", "baseDigits"];
+    for (const key of numeric) if (data.has(key)) draft[key] = data.get(key).trim() ? Number(data.get(key)) : NaN;
+    if (draft.kind === "power") {
+      draft.baseMode = data.get("baseMode");
+      draft.powers = data.getAll("operation").map(Number);
+    } else {
+      draft.mode = data.get("mode");
+      draft.operations = data.getAll("operation");
+    }
+    return draft;
+  }
+
+  function config(page) {
+    const values = pref[page];
+    const amount = page === "fill" ? (["annual", "mean"].includes(values.selected) ? 5 : 10) : Number(values.amount === "custom" ? values.customAmount : values.amount);
+    if (page === "calc" && (!Number.isInteger(amount) || amount < 5 || amount > 100)) throw new Error("题量须为 5 至 100 之间的整数。");
+    const questions = page === "practical" ? makePracticalSet({ ...values, amount }) :
+      makeSet(page, [values.selected], amount, values.custom);
+    const label = (page === "practical" ? practicalTypes[values.type] : (page === "calc" ? presets : analysisTypes)[values.selected]);
+    return { ...values, amount, questions, label };
+  }
+
+  function initRound(mode, settings, review) {
+    clearTimeout(advance);
+    round = {
+      id: crypto.randomUUID(), mode, config: settings, review, index: 0, entries: [], started: Date.now(),
+      active: 0, startTick: document.hidden ? null : performance.now(), focus: true, digits: digitsFor(settings.layout),
+      choice: undefined, ink: settings.pen, display: undefined, saved: false,
+    };
+  }
+
+  function elapsed() {
+    return Math.round(round.active + (round.startTick === null ? 0 : performance.now() - round.startTick));
+  }
+
+  function timerText() {
+    const item = round.entries.at(-1);
+    const current = round.choice === undefined ? elapsed() : item?.elapsed ?? 0;
+    return round.mode === "practical" ? time(current) :
+      time(round.entries.slice(0, round.choice === undefined ? undefined : -1).reduce((sum, entry) => sum + entry.elapsed, 0) + current);
+  }
+
+  function digitsFor(layout) {
+    const digits = Array.from({ length: 10 }, (_, index) => (index + 1) % 10);
+    if (layout === "reverse") return [...Array(10)].map((_, index) => 9 - index);
+    if (layout === "shuffle") for (let i = digits.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [digits[i], digits[j]] = [digits[j], digits[i]];
+    }
+    return digits;
+  }
+
+  function keypad(digits, submit) {
+    const keys = digits.map(value => [value, value]);
+    keys.splice(9, 0, ["sign", "±"], [".", "."]);
+    keys.push(["left", "‹"], ["right", "›"], ["clear", "清空"], ["backspace", "退格"]);
+    return `<div class="keypad" aria-label="屏幕数字键盘">${keys.map(([key, label]) => btn("key", label, "number-key",
+      `data-value="${key}" ${key === "left" ? 'aria-label="光标左移"' : key === "right" ? 'aria-label="光标右移"' : ""}`)).join("")}
+      ${btn(submit, "确定", "primary keypad-submit")}</div>`;
+  }
+
+  function answerInput(label, value = "") {
+    return `<input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
+      aria-label="${label}" value="${escape(value)}" placeholder="输入答案">`;
+  }
+
+  function inkPad() {
+    return `<div class="ink-area"><canvas width="720" height="210" aria-label="演算草稿"></canvas>${btn("ink-clear", "清除笔迹")}</div>`;
+  }
+
+  function runView() {
+    if (!round) return top("练习已结束", "请从配置页开启新一轮练习。");
+    const { config: settings, mode, index, choice, focus, review } = round;
+    const question = settings.questions[index];
+    const practical = mode === "practical" && !review;
+    const answered = choice !== undefined;
+    const numeric = question.input === "numeric";
+    const footer = `<div class="action-row">${review ? "" : btn("restart", "重新开始")}${btn("ink", "触控笔", "secondary", `aria-pressed="${round.ink}"`)}
+      ${practical ? btn("show-answer", "查看答案") + btn("formula", "查看公式") + btn("submit-round", "提交练习") : ""}</div>`;
+    return `<div class="training migrated-training"><header class="training-toolbar glass">
+      ${link(review ? "mistakes" : mode, "‹ 返回", "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
+      <span>${index + 1} / ${settings.questions.length}${practical ? ` · ${difficultyLabels[settings.difficulty]}` : ""}</span></div>
+      ${btn("focus", "沉浸模式", "tool-button focus-toggle", `aria-pressed="${focus}"`)}</header>
+      <section class="surface drill"><div class="question-meta"><span>${escape(question.instruction)}</span><span class="run-timer">${timerText()}</span></div>
+      ${mode === "calc" && settings.selected === "addSub2" && settings.amount === 10 && !review ?
+        '<p class="pending">用时参考（原端样本） 合格 28 秒 · 良好 22 秒 · 优秀 18 秒。其他配置待核验。</p>' : ""}
+      ${material(question.data)}<h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${escape(question.prompt)}</h1>
+      ${round.ink ? inkPad() : ""}
+      ${numeric ? `<div class="numeric-row">${answerInput("你的答案", choice ?? round.display ?? question.initial ?? "")}${btn("native", "系统键盘")}</div>` : ""}
+      ${!numeric ? `<div class="answers">${question.options.map((value, ix) =>
+        btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${escape(value)}</strong>`,
+          `answer ${answered && value === question.answer ? "correct" : answered && value === choice ? "incorrect" : ""}`,
+          `data-value="${ix}" ${answered ? "disabled" : ""}`)).join("")}</div>` : ""}
+      ${errorSlot}
+      ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}" role="status">
+        <div><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${escape(question.explanation)}</p></div>
+        ${review ? link("mistakes", "返回错题本") : btn("next", settings.questions.length === index + 1 ? "查看结果" : "下一题", "primary")}
+      </div>` : ""}
+      ${numeric && !answered ? keypad(round.digits, "numeric-submit") : ""}
+      ${footer}</section></div>`;
+  }
+
+  function record(question, selected) {
+    const { id, mode, config: settings, started, index } = round;
+    return {
+      id: crypto.randomUUID(), question, selected, at: Date.now(), elapsed: elapsed(),
+      ...(round.review ? {} : { run: { id, mode, label: settings.label, amount: settings.amount,
+        started, position: index + 1, settings: mode === "practical" ?
+          `${difficultyLabels[settings.difficulty]} · ${settings.presentation === "material" ? "文字图表" : "直接公式"}` :
+          `${layouts[settings.layout] ?? "正序"}键盘 · ${settings.pen ? "触控笔开启" : "触控笔关闭"}` } }),
+    };
+  }
+
+  function submitChoice(value) {
+    if (!round || round.choice !== undefined) return;
+    const question = round.config.questions[round.index];
+    const entry = record(question, value);
+    round.entries.push(entry);
+    round.choice = value;
+    redraw();
+    if (round.review) {
+      storeAttempts([entry]).then(changed).catch(() => notify("无法保存本次重练。"));
+    } else if (round.mode === "practical") {
+      next();
+    } else if (round.mode !== "fill" || round.config.quick) {
+      advance = setTimeout(next, 720);
+    }
+  }
+
+  function next() {
+    if (!round || round.choice === undefined || round.review) return;
+    clearTimeout(advance);
+    if (round.index + 1 === round.config.questions.length) {
+      askFinish();
+      return;
+    }
+    round.index++;
+    round.choice = undefined;
+    round.display = undefined;
+    round.active = 0;
+    round.startTick = document.hidden ? null : performance.now();
+    redraw(true);
+  }
+
+  function askFinish() {
+    if (!round?.entries.length) {
+      message("至少完成一道题后再提交练习。");
+      return;
+    }
+    if (round.mode === "practical") {
+      show("点击确定提交答案", `<p>已作答 ${round.entries.length} / ${round.config.questions.length} 题。</p>${errorSlot}${formActions("finish")}`);
+    } else {
+      const stats = summarize(round.entries);
+      show("练习结果", `<dl class="summary-list"><div><dt>正确题数</dt><dd>${stats.correct}</dd></div>
+        <div><dt>错误题数</dt><dd>${stats.total - stats.correct}</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div></dl>
+        ${errorSlot}<div class="action-row">${btn("finish", "确定", "primary")}${btn("finish-back", "返回")}</div>`);
+    }
+  }
+
+  async function finish(back = false) {
+    if (round.saving) return;
+    round.saving = true;
+    try {
+      await storeAttempts(round.entries);
+      await changed();
+      round.saved = true;
+      resultId = round.id;
+      location.hash = back ? round.mode : "result";
+    } catch {
+      message("无法保存练习结果，请检查浏览器的存储权限。");
+    } finally {
+      round.saving = false;
+    }
+  }
+
+  function reviewCard({ question, selected, elapsed: duration, run }) {
+    const correct = isCorrect(question, selected);
+    return `<article class="surface review-card"><div class="question-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
+      <span>${time(duration)}</span></div>${material(question.data)}<h3>${escape(question.prompt)}</h3>
+      ${question.options ? `<ol class="review-options">${question.options.map((value, index) =>
+        `<li class="${value === question.answer ? "right-text" : value === selected ? "wrong-text" : ""}">${question.options.length === 2 ? index + 1 : letters[index]}. ${escape(value)}</li>`).join("")}</ol>` : ""}
+      <p class="${correct ? "right-text" : "wrong-text"}"><strong>${correct ? "回答正确" : "回答错误"}</strong></p>
+      <p>你的${question.options ? "选择" : "答案"}：${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${escape(selected)} · 正确${question.options ? "选项" : "答案"}：${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${escape(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</p>
+      <p class="muted">${escape(question.explanation)}</p>
+      ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
+  }
+
+  function resultPage(key, immediate) {
+    const found = practiceRuns(attempts()).find(item => item.id === (immediate ? resultId : key));
+    if (!found) return top("未找到练习记录", "记录可能已清除，或仍在读取。");
+    const stats = summarize(found.entries);
+    return `${top(immediate ? "本次练习结果" : "练习详情", `${escape(found.label)} · ${escape(found.settings)}`, immediate ? found.mode : `history/${found.mode}`)}
+      <section class="surface config-panel"><dl class="summary-list"><div><dt>共</dt><dd>${found.amount} 题</dd></div>
+      <div><dt>答对</dt><dd>${stats.correct} 题</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div></dl>
+      ${stats.total < found.amount ? `<p class="muted">已作答 ${stats.total} 题，未作答 ${found.amount - stats.total} 题。</p>` : ""}</section>
+      <section class="review-list" aria-label="逐题复盘">${found.entries.map(reviewCard).join("")}</section>
+      <div class="action-row">${immediate && round?.saved ? btn("repeat-result", "重来", "primary") : ""}
+      ${link(immediate ? found.mode : `history/${found.mode}`, "返回")}</div>`;
+  }
+
+  function history(mode) {
+    if (!Object.hasOwn(titles, mode)) mode = "calc";
+    historyMode = mode;
+    const state = histories[mode];
+    const history = practiceHistory(attempts(), mode, state.label, state.page);
+    const { all, matching, visible, page, pages, overallStats, filteredStats } = history;
+    state.page = page;
+    const knownLabels = mode === "calc" ? Object.values(presets) :
+      mode === "practical" ? ["随机", "拉动增长"] : mode === "fill" ? Object.values(analysisTypes) : ["综合训练"];
+    const labels = [...new Set([...knownLabels, ...all.map(run => run.label)])];
+    const accuracy = filteredStats.accuracy === null ? "—" : `${Math.round(filteredStats.accuracy * 100)}%`;
+    return `${top("练习历史", titles[mode], mode)}
+      <div class="history-controls">${field("按题型筛选", `<select data-history-filter>
+        ${option("", "全部题型", state.label)}${labels.map(label => option(escape(label), escape(label),
+          escape(state.label))).join("")}</select>`)}</div>
+      <section class="surface config-panel history-summary">${mode === "practical" ?
+        `<dl class="summary-list"><div><dt>累计题数</dt><dd>${overallStats.total}</dd></div>
+          <div><dt>答对</dt><dd>${overallStats.correct}</dd></div><div><dt>平均每题</dt><dd>${time(overallStats.average)}</dd></div></dl>
+          <div class="history-chart"><div class="pie ${filteredStats.total ? "" : "pie-empty"}" aria-hidden="true"
+            style="--accuracy:${(filteredStats.accuracy ?? 0) * 100}%"></div>
+            <p class="muted">筛选正确率 <strong>${accuracy}</strong><br>正确 ${filteredStats.correct} · 错误 ${filteredStats.total - filteredStats.correct}</p></div>` :
+        `<p>总正确率 <strong>${accuracy}</strong></p>`}
+      </section><section aria-label="分组记录" class="review-list">${visible.length ? visible.map(run => {
+        const summary = summarize(run.entries);
+        return `<article class="surface history-row"><div><h2>${escape(run.label)}</h2><p>${alphabetic.format(new Date(run.started))} ·
+          答对 ${summary.correct} / ${run.amount} 题 · ${time(summary.elapsed)}${mode === "practical" ? ` · ${escape(run.settings)}` : ""}</p></div>
+          ${link(`detail/${encodeURIComponent(run.id)}`, "详情")}</article>`;
+      }).join("") : '<div class="surface empty"><p>暂无数据</p></div>'}</section>
+      <div class="action-row">${btn("prev-history", "上一页", "secondary", page <= 1 ? "disabled" : "")}
+        <span>第 ${page} / ${pages} 页 · 共 ${matching.length} 条</span>${btn("next-history", "下一页", "secondary", page >= pages ? "disabled" : "")}
+      ${btn("clear-history", "清除记录", "secondary", all.length ? "" : "disabled")}</div>
+      ${mode === "practical" ? '<p class="pending">累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。</p>' : ""}`;
+  }
+
+  function newTable() {
+    const integer = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+    table = { mode: "random", data: [integer(200, 1000), integer(200, 1000), integer(30, 500) / 10, integer(30, 500) / 10],
+      answers: {}, started: Date.now(), confirmed: false, custom: ["", "", "", ""] };
+  }
+
+  function tablePage() {
+    if (!table) newTable();
+    const custom = table.mode === "custom";
+    const sourceLabels = ["现期 A", "现期 B", "增长率 r1（%）", "增长率 r2（%）"];
+    const questions = oneTableQuestions(table.data);
+    const answered = questions.filter((_, index) => Object.hasOwn(table.answers, index));
+    const score = answered.filter(question => isCorrect(question, table.answers[questions.indexOf(question)])).length;
+    return `${top("综合（一表通算）", custom ? "填写两个现期量及各自增长率，计算派生字段。" :
+      "点击字段标签查看公式，点击答案打开数字键盘。允许误差 ±5%。", "fill")}
+      <section class="surface config-panel"><div class="segmented" role="group" aria-label="一表通模式">
+      ${btn("table-mode", "随机", "", `data-value="random" aria-pressed="${!custom}"`)}
+      ${btn("table-mode", "自定义", "", `data-value="custom" aria-pressed="${custom}"`)}</div>
+      <div class="fields">${sourceLabels.map((label, index) => custom
+        ? field(label, `<input type="text" inputmode="decimal" maxlength="20" data-table-source="${index}" value="${escape(table.custom[index])}">`)
+        : `<div class="field"><span>${label}</span><strong>${table.data[index]}${index >= 2 ? "%" : ""}</strong></div>`).join("")}</div>
+      <div class="action-row">${btn("table-reset", custom ? "清空数据" : "刷新数据")}
+        ${btn("table-submit", custom ? "填写数据后提交" : "提交答案", "primary",
+          table.confirmed && !custom ? "disabled" : "")}</div>${errorSlot}
+      ${!custom && table.confirmed ? `<p class="table-score" role="status">得分 ${score}/${answered.length}</p>` : ""}
+      <div class="table-wrap"><table class="one-table"><thead><tr><th scope="col">字段</th><th scope="col">${custom || table.confirmed ? "计算结果" : "你的答案"}</th>
+      ${!custom && table.confirmed ? '<th scope="col">作答</th>' : ""}</tr></thead><tbody>
+      ${questions.map((question, index) => {
+        const selected = table.answers[index];
+        let output = "—";
+        if (!custom && !table.confirmed) output = question.computable ? btn("table-field",
+          selected === undefined ? "输入答案" : escape(selected), "secondary", `data-value="${index}" aria-label="${escape(question.prompt)}：${selected === undefined ? "输入答案" : escape(selected)}"`) : "无法计算";
+        if (table.confirmed) output = question.computable ? Number(question.answer).toFixed(2) : "无法计算";
+        return `<tr><th scope="row">${custom ? `${escape(question.prompt)}<small>${escape(question.formula)}</small>`
+          : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td>${output}</td>
+          ${!custom && table.confirmed ? `<td>${selected === undefined ? "未作答" :
+            `<span class="${isCorrect(question, selected) ? "right-text" : "wrong-text"}">你：${escape(selected)} <span class="sr-only">${isCorrect(question, selected) ? "正确" : "错误"}</span></span>`}</td>` : ""}</tr>`;
+      }).join("")}</tbody></table></div>
+      ${!custom && table.confirmed ? `<p class="table-score">得分 ${score}/${answered.length}</p>` : ""}
+      <p class="pending">网页说明：比重在此表指 A/B；无定义的计算显示「无法计算」。</p></section>`;
+  }
+
+  async function submitTable() {
+    if (table.mode === "custom") {
+      const raw = [...view.querySelectorAll("[data-table-source]")].map(input => input.value);
+      table.custom = raw;
+      const values = raw.map(normalizeAnswer);
+      if (values.some(value => value === null)) return message("请填写全部四项有效数字。");
+      const data = values.map(Number);
+      if (data.some(value => !Number.isFinite(value) || Math.abs(value) > 1e9) ||
+          data.slice(0, 2).some(value => value < 0) || data.slice(2).some(value => value <= -100)) {
+        return message("现期量须为非负数，增长率须大于 −100%，各项绝对值不可超过十亿。");
+      }
+      table.data = data;
+      table.confirmed = true;
+      redraw();
+      return;
+    }
+    if (table.confirmed) return;
+    table.confirmed = true;
+    const id = crypto.randomUUID();
+    const selected = oneTableQuestions(table.data).flatMap((question, index) => {
+      if (!Object.hasOwn(table.answers, index)) return [];
+      return [{ id: crypto.randomUUID(), at: Date.now(), elapsed: table.elapsed?.[index] ?? 0,
+        question, selected: table.answers[index], run: { id, started: table.started,
+          mode: "fill", settings: "随机 · 一表通", label: "综合（一表通算）", amount: 13, position: index + 1 } }];
+    });
+    redraw();
+    try {
+      await storeAttempts(selected);
+      await changed();
+    } catch {
+      notify("已显示得分，学习记录保存失败。");
+    }
+  }
+
+  function fieldDialog(index) {
+    const question = oneTableQuestions(table.data)[index];
+    if (!question?.computable || table.confirmed) return;
+    show(question.prompt, `${answerInput("字段答案", table.answers[index] ?? "")}${errorSlot}
+      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() });
+  }
+
+  function elementInput() {
+    return (view.querySelector("dialog[open]") ?? view).querySelector(".numeric-answer");
+  }
+
+  function pushKey(value) {
+    const input = elementInput();
+    if (!input) return;
+    const from = input.selectionStart ?? input.value.length;
+    const to = input.selectionEnd ?? from;
+    if (value === "clear") input.value = "";
+    else if (value === "sign") {
+      if (input.value.startsWith("-")) input.value = input.value.slice(1);
+      else if (input.value.length < 20) input.value = "-" + input.value;
+    } else if (value === "left" || value === "right") {
+      const cursor = value === "left" ? Math.max(0, from - 1) : Math.min(input.value.length, to + 1);
+      input.setSelectionRange(cursor, cursor);
+    } else if (value === "backspace") input.setRangeText("", from === to ? Math.max(0, from - 1) : from, to, "end");
+    else if (input.value.length - (to - from) < 20) input.setRangeText(value, from, to, "end");
+    input.focus();
+  }
+
+  function submitInput(fieldEdit = false) {
+    const input = elementInput();
+    if (!input || (!fieldEdit && round?.choice !== undefined)) return;
+    const value = normalizeAnswer(input.value);
+    if (value === null) return message(input.value.trim() ? "请输入有效数值（最多 20 个字符）。" : "请先输入答案。");
+    if (!fieldEdit) return submitChoice(value);
+    const { index, opened } = dialogState;
+    table.answers[index] = value;
+    (table.elapsed ??= {})[index] = Math.round(performance.now() - opened);
+    close();
+    redraw();
+    view.querySelector(`[data-m="table-field"][data-value="${index}"]`)?.focus();
+  }
+
+  function exportSet() {
+    try {
+      const { questions, label } = config("calc");
+      show("导出题目", `<p>${escape(label)} · ${questions.length} 题。网页会下载可打印的纯文本题单。</p>${formActions("download-set", "下载题单")}`, { questions, label });
+    } catch (error) { message(error.message); }
+  }
+
+  function downloadSet() {
+    const { questions, label } = dialogState;
+    const body = `行测助手 · ${label}\n\n${questions.map((item, index) => `${index + 1}. ${item.prompt}　_____\n`).join("\n")}`;
+    const url = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = `行测题单-${questions.length}题.txt`;
+    document.body.append(download);
+    download.click();
+    download.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    close();
+  }
+
+  function drawing(event) {
+    const canvas = event.target.closest("canvas");
+    if (!canvas) return;
+    const context = canvas.getContext("2d");
+    const bounds = canvas.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) * canvas.width / bounds.width;
+    const y = (event.clientY - bounds.top) * canvas.height / bounds.height;
+    if (event.type === "pointerdown") {
+      canvas.setPointerCapture(event.pointerId);
+      context.lineWidth = 3;
+      context.lineCap = "round";
+      context.strokeStyle = getComputedStyle(canvas).color;
+      context.beginPath();
+      context.moveTo(x, y);
+      context.lineTo(x + .1, y);
+      context.stroke();
+    } else if (canvas.hasPointerCapture(event.pointerId)) {
+      context.lineTo(x, y);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(x, y);
+    }
+  }
+
+  view.addEventListener("pointerdown", drawing);
+  view.addEventListener("pointermove", drawing);
+  view.addEventListener("pointerdown", event => {
+    if (event.target.closest('[data-m="key"]')) event.preventDefault();
+  });
+
+  view.addEventListener("change", event => {
+    const input = event.target;
+    if (view.querySelector("#custom-form")?.contains(input)) {
+      updateCustomFields();
+      return;
+    }
+    if (input.matches("[data-history-filter]")) {
+      histories[historyMode] = { page: 1, label: input.value };
+      redraw();
+      view.querySelector("[data-history-filter]")?.focus();
+      return;
+    }
+    if (!input.matches("[data-pref]")) return;
+    pref[currentPage][input.name] = input.type === "checkbox" ? input.checked : input.value;
+    savePreferences();
+    if (input.name === "amount") {
+      redraw();
+      view.querySelector('[name="amount"]')?.focus();
+    }
+  });
+
+  view.addEventListener("input", event => {
+    const input = event.target;
+    if (currentPage === "one-table" && input.matches("[data-table-source]")) table.custom[input.dataset.tableSource] = input.value;
+  });
+
+  view.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || !event.target.matches(".numeric-answer")) return;
+    event.preventDefault();
+    submitInput(currentPage === "one-table");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!round || currentPage !== "round" || round.choice !== undefined) return;
+    round.active = elapsed();
+    round.startTick = document.hidden ? null : performance.now();
+  });
+
+  view.addEventListener("click", async event => {
+    const button = event.target.closest("button[data-m]");
+    if (!button) return;
+    const { m: action, value } = button.dataset;
+    switch (action) {
+      case "preset":
+        if (value === "custom") customDialog({ ...defaultCustom, ...pref.calc.custom, baseMode: "range", baseMin: 2,
+          baseMax: 20, baseDigits: 2, powers: [2], ...(pref.calc.custom.kind === "power" ? pref.calc.custom : {}) });
+        else {
+          pref[currentPage].selected = value;
+          savePreferences();
+          redraw();
+          view.querySelector(`[data-m="preset"][data-value="${value}"]`)?.focus();
+        }
+        break;
+      case "custom-tab":
+        customDialog({ ...readCustom(), kind: value });
+        view.querySelector(`[data-m="custom-tab"][data-value="${value}"]`)?.focus();
+        break;
+      case "custom-save": {
+        const custom = readCustom();
+        const problem = validateCustom(custom);
+        if (problem) return message(problem);
+        pref.calc.custom = custom;
+        pref.calc.selected = "custom";
+        savePreferences();
+        close();
+        redraw();
+        view.querySelector('[data-value="custom"]')?.focus();
+        break;
+      }
+      case "start":
+        if (currentPage === "fill" && pref.fill.selected === "comprehensive") {
+          newTable();
+          location.hash = "one-table";
+        } else {
+          try {
+            initRound(currentPage, config(currentPage));
+            location.hash = "round";
+          } catch (error) { message(error.message); }
+        }
+        break;
+      case "restart":
+        show("重新开始练习？", `<p>当前未提交的答案会清空。</p>${errorSlot}${formActions("confirm-restart")}`);
+        break;
+      case "confirm-restart":
+        try {
+          initRound(round.mode, config(round.mode));
+          close();
+          redraw(true);
+        } catch (error) { message(error.message); }
+        break;
+      case "export-set": exportSet(); break;
+      case "download-set": downloadSet(); break;
+      case "key": pushKey(value); break;
+      case "native": {
+        const input = elementInput();
+        input?.blur();
+        input?.setAttribute("inputmode", "text");
+        input?.focus();
+        break;
+      }
+      case "numeric-submit": submitInput(); break;
+      case "choice": submitChoice(round.config.questions[round.index].options[Number(value)]); break;
+      case "next": next(); break;
+      case "submit-round": askFinish(); break;
+      case "finish": await finish(); break;
+      case "finish-back": await finish(true); break;
+      case "close": close(); break;
+      case "focus":
+      case "ink": {
+        const input = elementInput();
+        if (input) round.display = input.value;
+        if (action === "focus") round.focus = !round.focus;
+        else round.ink = !round.ink;
+        redraw();
+        view.querySelector(`[data-m="${action}"]`)?.focus();
+        break;
+      }
+      case "ink-clear": {
+        const canvas = button.closest(".ink-area").querySelector("canvas");
+        canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+        break;
+      }
+      case "show-answer":
+      case "formula": {
+        const question = round.config.questions[round.index];
+        const text = action === "formula" ? question.formula ?? question.explanation : question.explanation;
+        show(action === "formula" ? "查看公式" : `正确答案：${escape(question.answer)}`, `<p>${escape(text)}</p>${btn("close", "关闭")}`);
+        break;
+      }
+      case "repeat-result":
+        try {
+          initRound(round.mode, config(round.mode));
+          location.hash = "round";
+        } catch (error) { notify(error.message); }
+        break;
+      case "prev-history":
+      case "next-history":
+        histories[historyMode].page += action === "prev-history" ? -1 : 1;
+        redraw(true);
+        break;
+      case "clear-history":
+        show("清除本模块练习记录？", `<p>该模块的分组练习及其错题、统计记录会一起移除。此操作无法撤销。</p>${errorSlot}${formActions("confirm-clear", "清除记录")}`);
+        break;
+      case "confirm-clear":
+        button.disabled = true;
+        try {
+          await clearPractice(historyMode);
+          await changed();
+          close();
+          histories[historyMode].page = 1;
+          redraw(true);
+        } catch {
+          button.disabled = false;
+          message("清除失败。");
+        }
+        break;
+      case "table-mode":
+        if (value === table.mode) break;
+        newTable();
+        table.mode = value;
+        redraw();
+        break;
+      case "table-reset": {
+        const mode = table.mode;
+        newTable();
+        table.mode = mode;
+        redraw();
+        break;
+      }
+      case "table-submit": await submitTable(); break;
+      case "table-field": fieldDialog(Number(value)); break;
+      case "field-save": submitInput(true); break;
+      case "table-formula": {
+        const question = oneTableQuestions(table.data)[Number(value)];
+        show(escape(question.prompt), `<p>${escape(question.formula)}</p>${btn("close", "关闭")}`);
+        break;
+      }
+    }
+  });
+
+  return {
+    activeFocus: () => currentPage === "round" && Boolean(round?.focus),
+    leave(nextPage) {
+      if (currentPage !== "round" || nextPage === "round" || !round) return true;
+      if (round.saving) return false;
+      if (!round.saved && !round.review && !window.confirm("确定退出当前练习？未提交的答案将清空。")) return false;
+      clearTimeout(advance);
+      if (!round.saved) round = undefined;
+      return true;
+    },
+    beginReview(question) {
+      initRound(question.topic === "arithmetic" ? "calc" : "fill",
+        { ...pref.fill, questions: [question], amount: 1, label: "错题重练" }, true);
+      location.hash = "round";
+    },
+    render(page, key) {
+      clearInterval(timer);
+      currentPage = page;
+      if (page === "round" && round) timer = setInterval(() => {
+        const element = view.querySelector(".run-timer");
+        if (element) element.textContent = timerText();
+      }, 125);
+      if (Object.hasOwn(pref, page)) return configure(page);
+      if (page === "round") return runView();
+      if (page === "one-table") return tablePage();
+      if (page === "result" || page === "detail") return resultPage(key, page === "result");
+      if (page === "history") return history(key);
+      return "";
+    },
+  };
+}

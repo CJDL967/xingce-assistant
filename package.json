@@ -1,0 +1,11 @@
+{
+  "name": "xingce-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check app.js && node --check questions.js && node --check calculation.js && node --check migration.js && node --check learning.js && node --check reasoning.js && node --check reasoning-ui.js && node --check mind-model.js && node --check mind.js && node --check activities.js && node --check sw.js"
+  },
+  "engines": { "node": ">=20" }
+}

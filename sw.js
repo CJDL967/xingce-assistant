@@ -1,0 +1,48 @@
+const namespace = `xingce-assistant:${self.registration.scope}`;
+const version = "v7";
+const cacheName = `${namespace}:${version}`;
+const shell = new URL("./index.html", self.registration.scope).href;
+const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
+const paths = [
+  "./index.html", "./styles.css", "./app.js", "./questions.js", "./learning.js", "./calculation.js", "./migration.js",
+  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind.js", "./activities.js",
+  "./manifest.webmanifest", "./assets/hero.jpg", "./assets/icon-192.png", "./assets/icon-512.png",
+  "./assets/apple-touch-icon.png", "./assets/maskable-512.png",
+  ...symbols.map(name => `./assets/${name}.png`),
+];
+const urls = new Set(paths.map(path => new URL(path, self.registration.scope).href));
+
+self.addEventListener("install", event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName);
+    await cache.addAll([...urls].map(url => new Request(url, { cache: "reload" })));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(`${namespace}:`) && key !== cacheName)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener("message", event => {
+  if (event.data === "APP_VERSION") event.ports[0]?.postMessage(version);
+});
+
+self.addEventListener("fetch", event => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+  if (request.mode === "navigate") {
+    const url = new URL(request.url);
+    const scope = new URL(self.registration.scope);
+    if (url.origin === scope.origin && [scope.pathname, new URL(shell).pathname].includes(url.pathname)) {
+      event.respondWith(caches.open(cacheName).then(async cache => (await cache.match(shell)) ?? fetch(request)));
+    }
+  } else if (urls.has(request.url)) {
+    event.respondWith(caches.open(cacheName).then(async cache => (await cache.match(request)) ?? fetch(request)));
+  }
+});

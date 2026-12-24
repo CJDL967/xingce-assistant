@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="离线行测训练，练习百化分、分化百、四则速算和资料分析。">
+  <meta name="app-version" content="v7">
+  <meta name="theme-color" content="#f7f8f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171a16" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="行测助手">
+  <title>行测助手</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">跳到主要内容</a>
+  <div class="layout" id="layout">
+    <aside class="sidebar" aria-label="应用">
+      <a class="brand" href="#home" aria-label="行测助手 · 训练">
+        <img src="./assets/icon-192.png" width="42" height="42" alt="">
+        <span>行测助手</span>
+      </a>
+      <nav class="nav glass" aria-label="主导航">
+        <a href="#home"><span class="icon i-grid" aria-hidden="true"></span>训练</a>
+        <a href="#mistakes"><span class="icon i-book" aria-hidden="true"></span>错题本</a>
+        <a href="#stats"><span class="icon i-chart" aria-hidden="true"></span>学习统计</a>
+        <a href="#settings"><span class="icon i-settings" aria-hidden="true"></span>设置</a>
+      </nav>
+      <div class="sidebar-foot">
+        <span class="offline-dot" aria-hidden="true"></span>
+        <span id="offline-status">正在准备离线功能</span>
+      </div>
+    </aside>
+    <main id="content" tabindex="-1">
+      <noscript><p>请启用 JavaScript 以使用行测助手。</p></noscript>
+      <div id="update-notice" class="surface update-notice" hidden>
+        <p role="status"></p>
+        <button class="secondary" type="button">刷新到新版</button>
+      </div>
+      <div id="view"></div>
+    </main>
+  </div>
+  <div id="toast" class="toast glass" role="status"></div>
+</body>
+</html>
