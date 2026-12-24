@@ -1,11 +1,11 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v15";
+const version = "v16";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
 const paths = [
   "./index.html", "./styles.css", "./app.js", "./questions.js", "./learning.js", "./calculation.js", "./migration.js",
-  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind.js", "./activities.js",
+  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind.js", "./activities.js", "./local-writes.js",
   "./manifest.webmanifest", "./assets/hero.jpg", "./assets/icon-32.png", "./assets/icon-192.png", "./assets/icon-512.png",
   "./assets/apple-touch-icon.png", "./assets/maskable-512.png",
   ...symbols.map(name => `./assets/${name}.png`),
@@ -16,6 +16,10 @@ self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
     await cache.addAll([...urls].map(url => new Request(url, { cache: "reload" })));
+    const page = await cache.match(shell);
+    if (!page || !(await page.text()).includes(`<meta name="app-version" content="${version}">`)) {
+      throw new Error("Application assets are still being published");
+    }
     await self.skipWaiting();
   })());
 });

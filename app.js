@@ -1,4 +1,5 @@
 import { readActivities, storeActivities } from "./activities.js";
+import { finishLocalWrites } from "./local-writes.js";
 import { createMind, mindPages } from "./mind.js";
 import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
@@ -514,6 +515,37 @@ async function enableOffline() {
     const workers = navigator.serviceWorker;
     const notice = document.querySelector("#update-notice");
     const pageVersion = document.querySelector('meta[name="app-version"]').content;
+    const attemptedUpdateKey = `xingce:auto-update:${new URL("./", location.href).pathname}`;
+    const idleHome = () => !document.hidden && route().page === "home" && !document.querySelector("dialog[open]");
+    let availableVersion;
+    let applying = false;
+
+    async function applyUpdate(automatic) {
+      if (!availableVersion || applying || automatic && !idleHome()) return;
+      applying = true;
+      const saved = await finishLocalWrites();
+      if (automatic && (!saved || !idleHome())) {
+        applying = false;
+        return;
+      }
+      if (automatic) {
+        const attempt = `${pageVersion}:${availableVersion}`;
+        try {
+          if (sessionStorage.getItem(attemptedUpdateKey) === attempt) {
+            applying = false;
+            notice.querySelector("p").textContent = "新版已准备好，可在这里刷新。";
+            return;
+          }
+          sessionStorage.setItem(attemptedUpdateKey, attempt);
+        } catch {
+          applying = false;
+          notice.querySelector("p").textContent = "新版已准备好，可在这里刷新。";
+          return;
+        }
+      }
+      location.reload();
+    }
+
     const compareVersion = () => {
       const controller = workers.controller;
       if (!controller) return;
@@ -522,25 +554,58 @@ async function enableOffline() {
       port1.onmessage = ({ data }) => {
         clearTimeout(timeout);
         port1.close();
-        if (controller !== workers.controller || data === pageVersion) return;
-        notice.querySelector("p").textContent = "新版已准备好，可在练习结束后刷新。";
+        if (controller !== workers.controller || typeof data !== "string") return;
+        if (data === pageVersion) {
+          availableVersion = undefined;
+          notice.hidden = true;
+          return;
+        }
+        availableVersion = data;
+        notice.querySelector("p").textContent = "新版已准备好，返回首页时会自动更新。";
         notice.hidden = false;
+        applyUpdate(true);
       };
       controller.postMessage("APP_VERSION", [port2]);
     };
     workers.addEventListener("controllerchange", compareVersion);
     notice.querySelector("button").addEventListener("click", () => {
       const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run"].includes(route().page);
-      if (!practice || window.confirm("刷新会结束当前练习。现在刷新？")) location.reload();
+      if (!practice || window.confirm("刷新会结束当前练习。现在刷新？")) applyUpdate(false);
     });
     const registration = await workers.register("./sw.js", { updateViaCache: "none" });
-    const checkForUpdate = () => registration.update().catch(() => {});
-    window.addEventListener("online", checkForUpdate);
-    checkForUpdate();
+    let lastCheck = 0;
+    let checking = false;
+    async function checkForUpdate(force = false) {
+      const now = Date.now();
+      if (!navigator.onLine || checking || !force && now - lastCheck < 30000) return;
+      lastCheck = now;
+      checking = true;
+      try {
+        await registration.update();
+      } catch {
+        // A temporary network failure leaves the current cached app usable.
+      } finally {
+        checking = false;
+      }
+    }
+    const foreground = () => {
+      if (document.hidden) return;
+      compareVersion();
+      checkForUpdate();
+    };
+    window.addEventListener("online", () => checkForUpdate(true));
+    window.addEventListener("pageshow", foreground);
+    document.addEventListener("visibilitychange", foreground);
+    window.addEventListener("hashchange", () => {
+      if (route().page !== "home") return;
+      applyUpdate(true);
+      checkForUpdate();
+    });
+    document.addEventListener("close", () => applyUpdate(true), true);
     await workers.ready;
-    compareVersion();
     status.textContent = "离线可用";
     status.parentElement.classList.add("ready");
+    foreground();
   } catch {
     status.textContent = "离线功能暂不可用";
   }

@@ -51,7 +51,7 @@ node scripts/browser-smoke.mjs --cognition-only
 
 1. 在 GitHub 创建仓库，将本目录文件推送到 main。保留根目录内的 index.html 和 .nojekyll。项目已初始化本地 Git，远程仓库由部署者指定。
 2. 在仓库选择 **Settings → Pages → Build and deployment**，将发布来源设为 **Deploy from a branch**，选择 **main** 与 **/(root)**，保存。
-3. 发布后打开 https://你的用户名.github.io/仓库名/，等到「离线可用」再测试断网重开。更新应用资源时，同步修改 sw.js 的版本和 index.html 中的 app-version。新版应用文件缓存完成后会自动启用，使用中的页面可选择「刷新到新版」。从更早版本升级时，联网普通刷新触发检查，新版启用后再普通刷新即可。更新过程使用原有历史记录和偏好。
+3. 发布后打开 https://你的用户名.github.io/仓库名/，等到「离线可用」再测试断网重开。更新应用资源时，同步修改 sw.js 的版本和 index.html 中的 app-version。v16 起，联网打开或从后台回到前台时检查更新。新版完整缓存后，当前首页会自动更新；正在做题或看结果时，返回首页再切换。旧版初次升到 v16 时可以点「刷新到新版」。更新过程使用原有历史记录和偏好。
 
 参考 [GitHub Pages 发布来源设置](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)和 [PWA 安装条件](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)。
 

@@ -1,4 +1,5 @@
 import { mindNames } from "./mind-model.js";
+import { trackLocalWrite } from "./local-writes.js";
 
 const name = `xingce-assistant:activities:${new URL("./", import.meta.url).pathname}`;
 const modeKeys = { schulte: ["3", "4", "5", "6", "7", "8", "9"], memory: ["3", "4", "5"], twentyfour: ["normal", "challenge"] };
@@ -35,7 +36,11 @@ export async function readActivities() {
   });
 }
 
-export async function storeActivities(items) {
+export function storeActivities(items) {
+  return trackLocalWrite(saveActivities(items));
+}
+
+async function saveActivities(items) {
   if (items.length === 0) return 0;
   const db = await connection();
   return new Promise((resolve, reject) => {

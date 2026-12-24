@@ -15,6 +15,8 @@ let release = "v3";
 const currentVersion = /<meta name="app-version" content="([^"]+)">/
   .exec(await readFile(join(root, "index.html"), "utf8"))[1];
 const nextVersion = `v${Number(currentVersion.slice(1)) + 1}`;
+const foregroundVersion = `v${Number(currentVersion.slice(1)) + 2}`;
+const idleVersion = `v${Number(currentVersion.slice(1)) + 3}`;
 
 function upgradeAsset(relative, content) {
   const legacy = ["v3", "v4"].includes(release);
@@ -576,6 +578,60 @@ try {
   assert.equal(await preferences(), storedPreferences);
   assert.deepEqual(errors, []);
   console.log("通过 · 复现 v4 等待，旧标签保持打开时普通刷新升级，历史、偏好和路由保留；验证更新提示与离线重开");
+
+  await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await page("fill");
+  await exist('[name="amount"]');
+  await change('[name="amount"]', "custom");
+  await change('[name="customAmount"]', 1);
+  await change('[name="pace"]', "manual");
+  const customPreferences = await preferences();
+  await click('[data-m="start"]');
+  await position("1 / 1");
+  await change(".numeric-answer", "-999");
+
+  release = foregroundVersion;
+  const returnToForeground = () => js(`(() => {
+    const now = Date.now;
+    Date.now = () => now() + 31000;
+    document.dispatchEvent(new Event("visibilitychange"));
+    Date.now = now;
+  })()`);
+  await returnToForeground();
+  await exist("#update-notice:not([hidden])");
+  assert.equal(await upgradeVersion(), nextVersion);
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "-999");
+  await click('[data-m="numeric-submit"]');
+  await click('[data-m="next"]');
+  await click('dialog [data-m="finish"]');
+  await until(async () => (await contents("h1")) === "本次练习结果", "更新期间完成练习");
+  assert.equal(await upgradeVersion(), nextVersion);
+  assert.equal((await records()).length, storedRecords.length + 1);
+  const recordsAfterPractice = await records();
+
+  await page("home");
+  await until(async () => await upgradeVersion() === foregroundVersion, "返回首页自动更新");
+  assert.deepEqual(await records(), recordsAfterPractice);
+  assert.equal(await preferences(), customPreferences);
+  assert.equal(await js('document.querySelector("#update-notice").hidden'), true);
+
+  release = idleVersion;
+  await exist('[data-action="analysis-drawer"]');
+  await click('[data-action="analysis-drawer"]');
+  await returnToForeground();
+  await exist("#update-notice:not([hidden])");
+  assert.equal(await upgradeVersion(), foregroundVersion);
+  await js(`import("./local-writes.js").then(({trackLocalWrite}) => {
+    trackLocalWrite(new Promise(resolve => { window.finishTestWrite = resolve; }));
+  })`);
+  await click('#analysis-drawer [data-close-drawer]');
+  assert.equal(await upgradeVersion(), foregroundVersion);
+  await js("window.finishTestWrite()");
+  await until(async () => await upgradeVersion() === idleVersion, "关闭抽屉并等待写入后自动更新");
+  assert.deepEqual(await records(), recordsAfterPractice);
+  assert.equal(await preferences(), customPreferences);
+  assert.deepEqual(errors, []);
+  console.log("通过 · 回前台检查更新，答题和结果页延后刷新，回首页自动切换，弹窗及进行中的写入受保护");
   }
 } finally {
   socket?.close();

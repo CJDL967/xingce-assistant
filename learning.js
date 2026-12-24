@@ -1,4 +1,5 @@
 import { validActivity } from "./activities.js";
+import { trackLocalWrite } from "./local-writes.js";
 import { topics } from "./questions.js";
 
 export const schemaVersion = 1;
@@ -138,7 +139,11 @@ export async function readAttempts() {
   });
 }
 
-export async function storeAttempts(attempts) {
+export function storeAttempts(attempts) {
+  return trackLocalWrite(saveAttempts(attempts));
+}
+
+async function saveAttempts(attempts) {
   const db = await storeConnection();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("attempts", "readwrite");
@@ -160,7 +165,11 @@ export async function storeAttempts(attempts) {
 }
 
 
-export async function clearPractice(mode) {
+export function clearPractice(mode) {
+  return trackLocalWrite(deletePractice(mode));
+}
+
+async function deletePractice(mode) {
   const db = await storeConnection();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("attempts", "readwrite");
