@@ -292,9 +292,12 @@ function dataAnalysis(variant, random) {
   }
 }
 
+export const fillQuestionLimits = { min: 1, max: 100 };
+
 export function makeSet(mode, keys, amount, config = defaultCustom, random = Math.random) {
   const generator = { calc: arithmetic, fill: dataAnalysis }[mode];
-  if (!generator || keys.length === 0 || !Number.isInteger(amount) || amount < 5 || amount > 100) throw new Error("请选择支持的题型和题量。");
+  const { min, max } = mode === "fill" ? fillQuestionLimits : { min: 5, max: 100 };
+  if (!generator || keys.length === 0 || !Number.isInteger(amount) || amount < min || amount > max) throw new Error("请选择支持的题型和题量。");
   if (mode === "calc" && keys.includes("custom")) {
     const error = validateCustom(config);
     if (error) throw new Error(error);

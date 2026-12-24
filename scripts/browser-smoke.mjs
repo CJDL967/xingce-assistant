@@ -122,6 +122,11 @@ try {
   const exist = selector => until(() => js(`Boolean(${q(selector)})`), selector);
   const contents = selector => js(`${q(selector)}?.textContent.trim()`);
   const click = async selector => { await exist(selector); await js(`${q(selector)}.click()`); };
+  const pressKey = async (key, code, windowsVirtualKeyCode) => {
+    const info = { key, code, windowsVirtualKeyCode };
+    await call("Input.dispatchKeyEvent", { type: "keyDown", ...info });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", ...info });
+  };
   const change = (selector, value) => js(`(() => {const el = ${q(selector)}; el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change', {bubbles:true}));})()`);
   const position = expected => until(async () => (await contents(".training-title span"))?.startsWith(expected), expected);
   const page = async hash => {
@@ -129,6 +134,23 @@ try {
     await until(() => js(`location.hash === ${JSON.stringify("#" + hash)}`), hash);
   };
   const desktop = { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false };
+  const shortPhone = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true };
+  const smallPhone = { width: 320, height: 568, deviceScaleFactor: 1, mobile: true };
+  const landscape = { width: 844, height: 390, deviceScaleFactor: 1, mobile: true };
+  const fitsViewport = selector => js(`(() => {
+    const rect = ${q(selector)}.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight + 1 && window.scrollY === 0;
+  })()`);
+  const box = selector => js(`(() => {
+    const { x, y, width, height } = ${q(selector)}.getBoundingClientRect();
+    return { x, y, width, height };
+  })()`);
+  const tap = async selector => {
+    await exist(selector);
+    const { x, y, width, height } = await box(selector);
+    await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x + width / 2, y: y + height / 2 }] });
+    await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
   await call("Page.enable");
   await call("Runtime.enable");
   await call("Log.enable");
@@ -140,7 +162,19 @@ try {
   assert.equal(await contents("h1"), "学习工作台");
   const manifest = await call("Page.getAppManifest");
   assert.equal(manifest.errors?.length, 0);
-  assert.equal(JSON.parse(manifest.data).start_url, "./");
+  const manifestData = JSON.parse(manifest.data);
+  assert.equal(manifestData.start_url, "./");
+  const iconSpecs = [...manifestData.icons, { src: "./assets/apple-touch-icon.png", sizes: "180x180" },
+    { src: "./assets/icon-32.png", sizes: "32x32" }];
+  const decodedSizes = await js(`Promise.all(${JSON.stringify(iconSpecs.map(item => item.src))}.map(async path => {
+    const cached = await caches.match(new URL(path, location.href).href);
+    if (!cached) return null;
+    const icon = await createImageBitmap(await cached.blob());
+    const size = icon.width + "x" + icon.height;
+    icon.close();
+    return size;
+  }))`);
+  assert.deepEqual(decodedSizes, iconSpecs.map(item => item.sizes));
   if (process.env.XINGCE_SCREENSHOT) {
     const snap = await call("Page.captureScreenshot", { format: "png" });
     await writeFile(process.env.XINGCE_SCREENSHOT, Buffer.from(snap.data, "base64"));
@@ -152,6 +186,41 @@ try {
     assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
     assert.deepEqual(errors, []);
   } else {
+  const drawerTrigger = '[data-action="analysis-drawer"]';
+  const drawer = '#analysis-drawer[open]';
+  const drawerClosed = () => until(() => js('!document.querySelector("#analysis-drawer").open'), "资料分析抽屉关闭");
+  await js(`${q(drawerTrigger)}.focus()`);
+  await click(drawerTrigger);
+  await exist(drawer);
+  await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await drawerClosed();
+  assert.equal(await js(`document.activeElement === ${q(drawerTrigger)}`), true);
+
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await click(drawerTrigger);
+  await exist(drawer);
+  const [x, y] = await js(`Promise.allSettled(${q(drawer)}.getAnimations().map(animation => animation.finished)).then(() => {
+    const area = document.querySelector(".drawer-handle").getBoundingClientRect();
+    return [area.x + area.width / 2, area.y + area.height / 2];
+  })`);
+  await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 90 }] });
+  await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await drawerClosed();
+  for (const [hash, title] of [["fill", "资料分析填空题"], ["practical", "资料分析实战题"]]) {
+    await click(drawerTrigger);
+    await click(`${drawer} a[href="#${hash}"]`);
+    await drawerClosed();
+    await until(async () => (await contents("h1")) === title, title);
+    await page("home");
+    await exist(drawerTrigger);
+  }
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await call("Emulation.setDeviceMetricsOverride", desktop);
+  console.log("通过 · 资料分析抽屉键盘关闭、焦点恢复、手机下拉和两个专项入口");
+
   await click('a.topic[href="#calc"]');
   assert.equal(await contents('[data-m="preset"][aria-pressed="true"]'), "两位数加减");
   await click('[data-value="custom"]');
@@ -164,25 +233,65 @@ try {
   await click('[data-m="download-set"]');
   const questionFile = await until(async () => (await readdir(temp)).find(name => name.endsWith(".txt")), "下载题单");
   assert.equal((await readFile(join(temp, questionFile), "utf8")).split("\n").filter(line => /^\d+\./.test(line)).length, 10);
+  await call("Emulation.setDeviceMetricsOverride", shortPhone);
+  assert.equal(await fitsViewport('[data-m="start"]'), true);
   await click('[data-m="start"]');
   await position("1 / 10");
+  assert.equal(await js('document.querySelector(".round-progress").value'), 1);
+  assert.equal(await fitsViewport(".keypad-submit"), true);
+  assert.equal(await js("document.documentElement.scrollHeight <= innerHeight + 1"), true);
+  assert.ok(await js('document.querySelector(".round-reading").getBoundingClientRect().height < 150'));
+  await call("Emulation.setDeviceMetricsOverride", landscape);
+  assert.equal(await fitsViewport(".keypad-submit"), true);
+  await call("Emulation.setDeviceMetricsOverride", desktop);
   await js('location.hash = "calc"');
   await until(() => js('location.hash === "#round"'), "取消退出确认");
   assert.equal(await contents(".keypad button"), "9");
   await click('[data-m="numeric-submit"]');
   assert.match(await contents(".form-error"), /先输入/);
+  assert.equal(await js('document.querySelector(".numeric-answer").getAttribute("aria-invalid")'), "true");
   await click('[data-m="key"][data-value="1"]');
+  assert.equal(await contents(".form-error"), "");
   await click('[data-m="key"][data-value="2"]');
   await click('[data-m="key"][data-value="backspace"]');
   assert.equal(await js('document.querySelector(".numeric-answer").value'), "1");
   await click('[data-m="key"][data-value="clear"]');
   assert.equal(await js('document.querySelector(".numeric-answer").value'), "");
+  await js('document.querySelector("h1").focus()');
+  await pressKey("3", "Digit3", 51);
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "3");
+  await click('[data-m="key"][data-value="clear"]');
   for (let index = 1; index <= 10; index++) {
     await position(`${index} / 10`);
     const [a, op, b] = (await contents("h1")).split(" ");
-    await change(".numeric-answer", index === 2 ? 9999 : op === "+" ? Number(a) + Number(b) : Number(a) - Number(b));
-    await click('[data-m="numeric-submit"]');
-    assert.match(await contents(".feedback"), index === 2 ? /答错了/ : /答对了/);
+    if (index === 2) {
+      await call("Emulation.setDeviceMetricsOverride", shortPhone);
+      await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+      const confirm = await box(".keypad-submit");
+      const keyboardArea = await box(".keypad");
+      assert.ok(confirm.width >= keyboardArea.width - 1 && confirm.height >= 44);
+      assert.ok(confirm.y + confirm.height >= shortPhone.height - 34);
+      for (let i = 0; i < 4; i++) await tap('.keypad [data-value="9"]');
+      assert.equal(await js('document.querySelector(".numeric-answer").value'), "9999");
+      await tap('[data-m="numeric-submit"]');
+      assert.match(await contents(".feedback"), /答错了/);
+      assert.deepEqual(await box(".compact-continue .primary"), confirm);
+      await tap('.compact-continue .primary');
+      await wait(1600);
+      assert.match(await contents(".training-title span"), /^2 \/ 10/);
+      assert.equal(await contents(".submitted-answer strong"), "9999");
+      assert.equal(await js('document.querySelector(".keypad")'), null);
+      assert.equal(await contents('.compact-continue .primary'), "下一题");
+      await tap('.compact-continue .primary');
+      await position("3 / 10");
+      await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await call("Emulation.setDeviceMetricsOverride", desktop);
+    } else {
+      await change(".numeric-answer", op === "+" ? Number(a) + Number(b) : Number(a) - Number(b));
+      if (index === 1) await pressKey("Enter", "Enter", 13);
+      else await click('[data-m="numeric-submit"]');
+      assert.match(await contents(".feedback"), /答对了/);
+    }
   }
   await exist("dialog[open]");
   assert.match(await contents("dialog"), /练习结果[\s\S]*正确题数9[\s\S]*错误题数1/);
@@ -192,10 +301,11 @@ try {
   await page("history/calc");
   await exist(".history-row");
   assert.match(await contents(".history-summary"), /90%/);
-  console.log("通过 · 基础计算配置、导出下载、退出确认、键盘、10 题混合对错、结果及历史");
+  console.log("通过 · 基础计算键盘编辑与 Enter 提交、答对自动切题、答错停留、结果及历史");
 
   await page("fill");
   await click('[data-value="comprehensive"]');
+  assert.equal(await js('document.querySelector("[name=amount]")'), null);
   await click('[data-m="start"]');
   await exist(".one-table");
   await click('[data-m="table-formula"][data-value="0"]');
@@ -224,41 +334,75 @@ try {
   assert.match(await contents(".form-error"), /四项/);
   await page("fill");
   await click('[data-value="annual"]');
+  await change('[name="pace"]', "manual");
+  assert.match(await contents('[name="amount"] option:checked'), /默认（5 题）/);
+  await change('[name="amount"]', "custom");
+  for (const amount of [0, 101, 1.5]) {
+    await change('[name="customAmount"]', amount);
+    await click('[data-m="start"]');
+    assert.match(await contents(".form-error"), /1 至 100 之间的整数/);
+    assert.equal(await js("location.hash"), "#fill");
+  }
+  await change('[name="customAmount"]', 3);
+  await call("Page.reload", { ignoreCache: false });
+  await exist('[name="customAmount"]');
+  assert.equal(await js('document.querySelector("[name=customAmount]").value'), "3");
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  assert.equal(await fitsViewport('[data-m="start"]'), true);
   await click('[data-m="start"]');
-  for (let i = 1; i <= 5; i++) {
-    await position(`${i} / 5`);
+  for (let i = 1; i <= 3; i++) {
+    await position(`${i} / 3`);
     await exist(".question-chart");
+    if (i === 1) {
+      assert.equal(await fitsViewport(".keypad-submit"), true);
+      const scroll = await js(`(() => {
+        const reading = document.querySelector(".round-reading");
+        const previous = document.querySelector(".keypad-submit").getBoundingClientRect().bottom;
+        reading.scrollTop = reading.scrollHeight;
+        return [reading.scrollTop > 0, window.scrollY, document.querySelector(".keypad-submit").getBoundingClientRect().bottom === previous];
+      })()`);
+      assert.deepEqual(scroll, [true, 0, true]);
+    }
     await change(".numeric-answer", "-999");
     await click('[data-m="numeric-submit"]');
     assert.match(await contents(".feedback"), /答错了/);
+    await click('[data-m="next"]');
   }
   await click('dialog [data-m="finish"]');
   await until(async () => (await contents("h1")) === "本次练习结果", "填空结果");
-  assert.equal(await js('document.querySelectorAll(".review-card .question-chart").length'), 5);
+  assert.equal(await js('document.querySelectorAll(".review-card .question-chart").length'), 3);
   assert.match(await contents(".review-card"), /基期量[\s\S]*末期量[\s\S]*间隔/);
-  console.log("通过 · 一表通公式、空答、部分判分、自定义计算及年均增长率 5 题图表闭环");
+  await page("history/fill");
+  await exist(".history-row");
+  assert.match(await contents(".history-row"), /答对 0 \/ 3 题/);
+  console.log("通过 · 一表通练习、填空自定义题量校验与刷新保留、自定义 3 题的进度、结算和历史");
 
   await page("practical");
   await change('[name="amount"]', "5");
   await click('[data-m="start"]');
   await position("1 / 5");
+  assert.equal(await fitsViewport('[data-m="choice"][data-value="3"]'), true);
+  await click('[data-m="tools"]');
   await click('[data-m="formula"]');
   await exist("dialog[open]");
   await click('[data-m="close"]');
   for (let i = 1; i <= 5; i++) {
     await position(`${i} / 5`);
     assert.equal(await js('document.querySelectorAll("[data-m=choice]").length'), 4);
+    await click('[data-m="tools"]');
     await click('[data-m="show-answer"]');
     const answer = (await contents("dialog[open] h2")).replace("正确答案：", "");
     await click('dialog [data-m="close"]');
     const options = await js('[...document.querySelectorAll("[data-m=choice] strong")].map(el => el.textContent)');
     const correct = options.indexOf(answer);
     assert.notEqual(correct, -1);
-    await click(`[data-m="choice"][data-value="${i === 1 ? correct : (correct + 1) % 4}"]`);
+    if (i === 1) await pressKey(String(correct + 1), `Digit${correct + 1}`, 49 + correct);
+    else await click(`[data-m="choice"][data-value="${(correct + 1) % 4}"]`);
   }
   await exist("dialog[open]");
   assert.match(await contents("dialog"), /点击确定提交答案/);
   await click('dialog [data-m="close"]');
+  await click('[data-m="tools"]');
   await click('[data-m="submit-round"]');
   await click('dialog [data-m="finish"]');
   await until(async () => (await contents("h1")) === "本次练习结果", "实战结果");
@@ -271,19 +415,20 @@ try {
   await until(async () => (await contents("h1")) === "练习详情", "历史详情");
   await click(".review-ink summary");
   await click('.review-ink [data-m="ink-clear"]');
-  console.log("通过 · 随机/一般/5 题/文字图表实战、公式、提交取消与确认、复盘及历史详情");
+  console.log("通过 · 短屏与横屏的做题按钮、材料内部滚动、实战工具、提交、复盘及历史详情");
+  await call("Emulation.setDeviceMetricsOverride", desktop);
 
   await page("settings");
   await click('[data-action="export"]');
   const backup = await until(async () => (await readdir(temp)).find(name => name.endsWith(".json") && name.startsWith("xingce")), "下载学习备份");
   const raw = await readFile(join(temp, basename(backup)), "utf8");
-  assert.equal(JSON.parse(raw).attempts.length, 22);
+  assert.equal(JSON.parse(raw).attempts.length, 20);
   async function importFixture(payload) {
     await js(`(() => {const transfer = new DataTransfer(); transfer.items.add(new File([${JSON.stringify(payload)}], "test.json"));
       const input = document.querySelector("#import-file"); input.files = transfer.files; input.dispatchEvent(new Event("change", {bubbles:true}));})()`);
   }
   await importFixture(raw);
-  await until(async () => (await contents("#backup-result"))?.includes("新增 0 条，跳过 22 条"), "重复备份导入");
+  await until(async () => (await contents("#backup-result"))?.includes("新增 0 条，跳过 20 条"), "重复备份导入");
 
   const original = JSON.parse(raw);
   const calcSample = original.attempts.find(entry => entry.run?.mode === "calc");

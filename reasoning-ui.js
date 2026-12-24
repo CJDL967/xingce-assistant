@@ -50,7 +50,8 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
       <div class="fields"><label class="field"><span>键盘排列</span><select data-reason-layout>
         ${Object.entries(layouts).map(([id, label]) => `<option value="${id}" ${pref.layout === id ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
       <label class="checkbox"><input type="checkbox" data-reason-pen ${pref.pen ? "checked" : ""}> 触控笔模式</label>
-      <div class="action-row">${pref.selected.length ? btn("start", "开始练习", "primary") : ""}<a class="secondary" href="#history/reasoning">练习历史</a></div>${banner}</section>`;
+      ${banner}</section><div class="config-actions glass"><div class="action-row">${pref.selected.length ? btn("start", "开始练习", "primary") : ""}
+      <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
   function userStats() {
@@ -87,22 +88,26 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
     const question = questions[index];
     const entry = session.entries[index];
     const correct = entry && entry.selected === question.answer;
-    return `<div class="training migrated-training"><header class="training-toolbar glass">
+    return `<div class="training migrated-training fit-training"><header class="training-toolbar glass">
       <a class="tool-button" href="#reasoning">‹ 返回</a><div class="training-title"><strong>${question.variant}</strong>
       <span>${index + 1} / 10 · 综合训练</span></div>${btn("pen", "触控笔", "tool-button focus-toggle", `aria-pressed="${ink}"`)}
-      </header><section class="drill surface"><p class="question-meta reason-stats" aria-live="polite">${userStats()}</p>
-      <h1 class="word-problem" tabindex="-1">${escape(question.prompt)}</h1><p class="muted">选择下一项，再确认答案。快捷键按当前键盘排列。</p>
+      </header><progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${questions.length}"></progress>
+      <section class="drill surface fit-stage">
+      <div class="round-reading" role="region" tabindex="0" aria-label="数列与解析">
+      <p class="question-meta reason-stats" aria-live="polite">${userStats()}</p>
+      <h1 class="word-problem" tabindex="-1">${escape(question.prompt)}</h1>
+      ${entry ? `<div class="feedback ${correct ? "success" : "failure"}" role="status"><div><strong>${correct ? "回答正确" : "回答错误"}</strong>
+        <p>正确答案：${escape(question.answer)} · ${escape(question.explanation)}</p></div></div>` : ""}
+      ${reveal ? `<p class="muted reason-explanation">${escape(question.explanation)}</p>` : ""}
+      ${ink ? inkPad() : ""}
+      </div><div class="answer-dock" role="group" aria-label="答题操作">
       <div class="answers reason-answers">${question.options.map((value, index) => btn("choice",
         `<span class="answer-key">${letters[index]}</span><strong>${escape(value)}</strong><kbd class="choice-hotkey">${keys[index]}</kbd>`,
         `answer ${entry ? value === question.answer ? "correct" : value === entry.selected ? "incorrect" : "" : index === selection ? "selected" : ""}`,
         `data-value="${index}" aria-pressed="${index === selection}" ${entry || saving ? "disabled" : ""}`)).join("")}</div>
-      ${ink ? inkPad() : ""}
-      ${entry ? `<div class="feedback ${correct ? "success" : "failure"}" role="status"><div><strong>${correct ? "回答正确" : "回答错误"}</strong>
-        <p>正确答案：${escape(question.answer)} · ${escape(question.explanation)}</p></div></div>` : ""}
-      ${reveal ? `<p class="muted reason-explanation">${escape(question.explanation)}</p>` : ""}
       <div class="action-row">${entry ? btn("explain", reveal ? "收起解析" : "查看解析") + btn("next", index === 9 ? "查看结果" : "下一题", "primary") :
         btn("confirm", "确认答案", "primary", selection === undefined || saving ? "disabled" : "")}
-      ${btn("reset", "重置统计")}</div>${banner}</section></div>`;
+      ${btn("reset", "重置统计")}</div></div></section></div>`;
   }
 
   function result() {

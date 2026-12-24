@@ -7,6 +7,26 @@ import { dayKey, decodeBackup, readAttempts, serializeBackup, storeAttempts, sum
 
 const view = document.querySelector("#view");
 const content = document.querySelector("#content");
+document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" class="dialog analysis-drawer" aria-labelledby="analysis-drawer-title">
+    <div class="drawer-handle" aria-hidden="true"></div>
+    <div class="dialog-inner">
+      <header class="drawer-heading">
+        <h2 id="analysis-drawer-title">资料分析专项</h2>
+        <button class="drawer-close" type="button" data-close-drawer aria-label="关闭资料分析选择">×</button>
+      </header>
+      <a class="drawer-option" href="#fill">
+        <span class="topic-mark blue" aria-hidden="true">=</span>
+        <span><strong>填空题</strong><small>公式填空、估算与一表通算</small></span>
+        <span class="icon i-arrow" aria-hidden="true"></span>
+      </a>
+      <a class="drawer-option" href="#practical">
+        <span class="topic-mark lime"><span class="icon i-chart" aria-hidden="true"></span></span>
+        <span><strong>实战题</strong><small>读材料、选答案、逐题复盘</small></span>
+        <span class="icon i-arrow" aria-hidden="true"></span>
+      </a>
+    </div>
+  </dialog>`);
+const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
 const toast = document.querySelector("#toast");
 const labels = ["A", "B", "C", "D"];
@@ -63,7 +83,23 @@ function metrics(items) {
     ["clock", "平均用时", time(stats.average), ""],
   ];
   return `<dl class="metric-grid surface">${cards.map(([glyph, label, value, unit]) => `
-    <div class="metric"><dt>${icon(glyph)} ${label}</dt><dd>${value}<small>${unit}</small></dd></div>`).join("")}</dl>`;
+    <div class="metric"><dt><span class="metric-icon">${icon(glyph)}</span> ${label}</dt><dd>${value}<small>${unit}</small></dd></div>`).join("")}</dl>`;
+}
+
+const homeModules = [
+  ["calc", "基础计算练习", "加减乘除、估算与自定义", "peach", "×"],
+  ["analysis", "资料分析专项", "填空题与实战题", "blue", icon("chart")],
+  ["thinking", "思维能力训练", "找数、记忆与注意力", "lime", icon("target")],
+  ["reasoning", "数字推理专项", "十类数列与图形规律", "violet", "123"],
+];
+
+function moduleCard([key, name, detail, tone, symbol]) {
+  const children = `<span class="topic-mark ${tone}" aria-hidden="true">${symbol}</span>
+    <span class="topic-copy"><strong>${name}</strong><span>${detail}</span></span>
+    <span class="topic-arrow">${icon("arrow")}</span>`;
+  return key === "analysis"
+    ? `<button class="topic surface" type="button" data-action="analysis-drawer" aria-haspopup="dialog" aria-controls="analysis-drawer">${children}</button>`
+    : `<a class="topic surface" href="#${key}">${children}</a>`;
 }
 
 function home() {
@@ -74,37 +110,32 @@ function home() {
   const quick = ["toFraction", "toPercent"];
   return `
     <header class="dashboard-head">
-      <div><h1 tabindex="-1">学习工作台</h1><p>选一个专项，开始今天的练习。</p></div>
+      <h1 tabindex="-1">学习工作台</h1>
       <time>${icon("calendar")}${dateFormat.format(new Date())}</time>
     </header>
+    <div class="home-opening">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-inner">
         <p class="hero-kicker">${icon("spark")} 今日练习</p>
         <h2 id="hero-title">${practiced ? `今天已练 ${number.format(practiced)} 题` : "从一道题开始"}</h2>
-        <p class="hero-copy">当前推荐 · ${topics[suggested].name}</p>
+        <p class="hero-copy">${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}</p>
         <a class="hero-action" href="${suggested === "arithmetic" ? "#calc" : suggested === "analysis" ? "#practical" : suggested === "reasoning" ? "#reasoning" : trainLink(suggested)}">
           ${primary(practiced ? "继续训练" : "开始训练")}
         </a>
       </div>
     </section>
+    <section class="surface quick-panel" aria-labelledby="quick-title">
+      <h2 id="quick-title">百分数速练</h2>
+      <div class="quick-links">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
+        <span class="topic-mark ${topics[key].tone}" aria-hidden="true">${topics[key].mark}</span>
+        <span class="quick-copy"><strong>${topics[key].name}</strong><small>${topics[key].detail}</small></span>${icon("arrow")}
+      </a>`).join("")}</div>
+    </section>
+    </div>
     <section class="home-section" aria-labelledby="modules-title">
       <div class="section-heading"><h2 id="modules-title">专项训练</h2></div>
-      <div class="topic-grid">
-        <a class="topic surface" href="#calc"><span class="topic-mark peach" aria-hidden="true">×</span>
-          <h3>基础计算练习</h3><p>选择题型、题量和数字键盘</p><span class="topic-arrow">${icon("arrow")}</span></a>
-        <details class="topic-disclosure surface"><summary class="topic"><span class="topic-mark blue" aria-hidden="true">${icon("chart")}</span>
-          <strong>资料分析专项</strong><span class="module-detail">填空题与实战题</span><span class="topic-arrow">${icon("arrow")}</span></summary>
-          <div class="module-links"><a href="#fill">填空题</a><a href="#practical">实战题</a></div></details>
-        <a class="topic surface" href="#thinking"><span class="topic-mark lime" aria-hidden="true">${icon("target")}</span>
-          <h3>思维能力训练</h3><p>找数、推理、记忆与注意力</p><span class="topic-arrow">${icon("arrow")}</span></a>
-        <a class="topic surface" href="#reasoning"><span class="topic-mark violet" aria-hidden="true">123</span>
-          <h3>数字推理专项</h3><p>练习十类数列和图形规律</p><span class="topic-arrow">${icon("arrow")}</span></a>
-      </div>
-    </section>
-    <section class="home-section" aria-labelledby="quick-title">
-      <div class="section-heading"><h2 id="quick-title">百分数速练</h2></div>
-      <div class="quick-links">${quick.map(key => `<a class="secondary" href="${trainLink(key)}"><strong>${topics[key].name}</strong> <span>${topics[key].detail}</span>${icon("arrow")}</a>`).join("")}</div>
+      <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
     </section>
     <section class="home-section" aria-labelledby="overview-title">
       <div class="section-heading"><h2 id="overview-title">学习概览</h2><a class="text-link" href="#stats">查看统计 ${icon("arrow")}</a></div>
@@ -189,18 +220,25 @@ function training() {
   const answered = choice !== undefined;
   const hit = answered && choice === question.answer;
   const wordProblem = question.topic === "analysis";
-  return `<div class="training"><header class="training-toolbar glass">
+  return `<div class="training fit-training"><header class="training-toolbar glass">
       <a class="tool-button" href="#${missed ? "mistakes" : "home"}">${icon("left")}<span>退出训练</span></a>
       <div class="training-title"><strong>${topics[question.topic].name}</strong><span>${missed ? "错题重练" : `第 ${index} 题`}</span></div>
       <button class="tool-button focus-toggle" type="button" data-action="focus" aria-pressed="${focus}">
         ${icon("focus")}<span>沉浸模式</span></button>
     </header>
-    <section class="drill surface" aria-labelledby="question-title">
+    <section class="drill surface fit-stage" aria-labelledby="question-title">
+      <div class="round-reading" role="region" tabindex="0" aria-label="题目与解析">
       <div class="question-meta">
         <p>${escape(question.instruction)}</p><span class="question-timer">${icon("clock")}<span id="timer" aria-label="答题计时">${time(answered ? elapsed : activeElapsed())}</span></span>
       </div>
       <h1 id="question-title" class="${wordProblem ? "word-problem" : "equation"}" tabindex="-1">${escape(question.prompt)}</h1>
+      ${answered ? `<div class="feedback ${hit ? "success" : "failure"}">
+        <div role="status"><strong>${hit ? "回答正确" : "回答错误"} · ${time(elapsed)}</strong>
+        <p>${escape(question.explanation)}</p></div>
+      </div>` : ""}
       ${material(question.data)}
+      </div>
+      <div class="answer-dock" role="group" aria-label="答题操作">
       <div class="answers" role="group" aria-label="答案选项">
         ${question.options.map((value, index) => {
           const state = answered && value === question.answer ? "correct" : answered && value === choice ? "incorrect" : "";
@@ -210,14 +248,13 @@ function training() {
             ${annotation ? `<span class="answer-indicator">${state === "correct" ? "✓" : "×"}<span class="sr-only">${annotation}</span></span>` : ""}
           </button>`;
         }).join("")}</div>
-      ${answered ? `<div class="feedback ${hit ? "success" : "failure"}">
-        <div role="status"><strong>${hit ? "回答正确" : "回答错误"} · ${time(elapsed)}</strong>
-          <p>${escape(question.explanation)}</p></div>
+      ${answered ? `<div class="action-row">
         ${missed ? '<a class="secondary" href="#mistakes" id="next">返回错题本</a>'
           : `<button class="primary" type="button" data-action="next" id="next">下一题 ${icon("arrow")}</button>`}
       </div>` : ""}
+      <p class="keyboard-tip">按 <kbd>1</kbd>–<kbd>4</kbd> 选择答案，按 <kbd>Enter</kbd> 进入下一题。</p>
+      </div>
     </section>
-    <p class="keyboard-tip">按 <kbd>1</kbd>–<kbd>4</kbd> 选择答案，按 <kbd>Enter</kbd> 进入下一题。</p>
   </div>`;
 }
 
@@ -268,7 +305,8 @@ function render(moveFocus = false) {
   const reasoningHtml = reasoning.render(current.page);
   const html = mindHtml || reasoningHtml || (migrationPage ? migration.render(current.page, current.key) :
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
-  layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || current.page === "round" && migration.activeFocus()));
+  layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || current.page === "round" && migration.activeFocus() ||
+    current.page === "reasoning-run"));
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
   if (moveFocus) {
     window.scrollTo(0, 0);
@@ -384,7 +422,29 @@ view.addEventListener("click", event => {
     case "next": next(); break;
     case "export": exportBackup(); break;
     case "import": view.querySelector("#import-file").click(); break;
+    case "analysis-drawer": analysisDrawer.showModal(); break;
   }
+});
+
+analysisDrawer.addEventListener("click", event => {
+  if (event.target === analysisDrawer || event.target.closest("[data-close-drawer]")) analysisDrawer.close();
+});
+const drawerHandle = analysisDrawer.querySelector(".drawer-handle");
+let drawerStart;
+drawerHandle.addEventListener("pointerdown", event => {
+  drawerStart = event.clientY;
+  drawerHandle.setPointerCapture(event.pointerId);
+});
+drawerHandle.addEventListener("pointermove", event => {
+  if (drawerStart === undefined) return;
+  analysisDrawer.style.setProperty("--drawer-drag", `${Math.max(0, event.clientY - drawerStart)}px`);
+});
+drawerHandle.addEventListener("pointerup", event => {
+  if (drawerStart !== undefined && event.clientY - drawerStart > 70) analysisDrawer.close();
+});
+drawerHandle.addEventListener("lostpointercapture", () => {
+  drawerStart = undefined;
+  analysisDrawer.style.removeProperty("--drawer-drag");
 });
 
 view.addEventListener("change", async event => {
@@ -415,6 +475,7 @@ view.addEventListener("change", async event => {
 
 let renderedHash = location.hash;
 window.addEventListener("hashchange", () => {
+  if (analysisDrawer.open) analysisDrawer.close();
   if (!migration.leave(route().page)) {
     history.replaceState(history.state, "", renderedHash || "#home");
     return;

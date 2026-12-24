@@ -84,6 +84,18 @@ test("填空各题型可成组，年均增长率和年平均量含图表，比�
   }
 });
 
+test("填空支持自定义 1 至 100 题，保留基础计算的题量边界", () => {
+  const rng = random(738);
+  for (const key of Object.keys(analysisTypes).filter(key => key !== "comprehensive")) {
+    assert.equal(makeSet("fill", [key], 1, defaultCustom, rng).length, 1);
+    const full = makeSet("fill", [key], 100, defaultCustom, rng);
+    assert.equal(full.length, 100);
+    assert.equal(new Set(full.map(item => item.key)).size, 100);
+  }
+  for (const amount of [0, 1.5, 101]) assert.throws(() => makeSet("fill", ["base"], amount), /题量/);
+  assert.throws(() => makeSet("calc", ["addSub2"], 1), /题量/);
+});
+
 test("一表通随机复盘样例与自定义 13 项结果", () => {
   const randomResult = oneTableQuestions([565, 674, 14.7, 43.4]);
   assert.deepEqual(randomResult.slice(0, 2).map(q => Number(q.answer).toFixed(2)), ["492.59", "470.01"]);

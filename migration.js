@@ -1,9 +1,10 @@
-import { analysisTypes, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
+import { analysisTypes, defaultCustom, difficultyLabels, fillQuestionLimits, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
 import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
 
 export const migrationPages = ["calc", "fill", "practical", "round", "result", "history", "detail", "one-table"];
 const titles = { calc: "基础计算练习", fill: "资料分析填空题", practical: "资料分析实战题", reasoning: "数字推理专项" };
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
+const paces = { correct: "答对自动，答错停留", all: "每题自动", manual: "每题手动" };
 const letters = ["A", "B", "C", "D"];
 const groups = [
   ["综合", ["comprehensive"]],
@@ -11,6 +12,7 @@ const groups = [
   ["比重相关", ["percent", "fractionLow", "fractionHigh", "baseShare", "compareFraction", "mean"]],
 ];
 const preferenceKey = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
+const defaultFillAmount = topic => ["annual", "mean"].includes(topic) ? 5 : 10;
 
 const option = (key, label, current) => `<option value="${key}" ${String(key) === String(current) ? "selected" : ""}>${label}</option>`;
 const select = (items, current) => Object.entries(items).map(([key, label]) => option(key, label, current)).join("");
@@ -18,15 +20,16 @@ const btn = (action, label, kind = "secondary", extra = "") => `<button class="$
 const link = (hash, label, kind = "secondary") => `<a class="${kind}" href="#${hash}">${label}</a>`;
 const top = (page, copy, back = "home") => `<header class="page-heading"><a class="back-link" href="#${back}">‹ 返回</a><h1 tabindex="-1">${page}</h1><p>${copy}</p></header>`;
 const errorSlot = '<p class="form-error" role="alert"></p>';
+const answerError = '<p class="form-error" id="numeric-error" role="alert"></p>';
 const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
-const dialog = (title, body) => `<dialog class="dialog" id="migration-dialog"><div class="dialog-inner"><h2>${title}</h2>${body}</div></dialog>`;
+const dialog = (title, body) => `<dialog class="dialog" id="migration-dialog" aria-labelledby="migration-dialog-title"><div class="dialog-inner"><h2 id="migration-dialog-title">${title}</h2>${body}</div></dialog>`;
 const formActions = (ok, label = "确定") => `<div class="action-row">${btn(ok, label, "primary")}${btn("close", "取消")}</div>`;
 const limits = (min, max, value) => `<input type="number" min="${min}" max="${max}" step="1" value="${value}">`;
 
 function loadPreferences() {
   const preferences = {
-    calc: { selected: "addSub2", amount: "10", customAmount: 10, layout: "forward", pen: false, custom: defaultCustom },
-    fill: { selected: "base", layout: "forward", pen: false, quick: true },
+    calc: { selected: "addSub2", amount: "10", customAmount: 10, layout: "forward", pace: "correct", pen: false, custom: defaultCustom },
+    fill: { selected: "base", amount: "default", customAmount: 10, layout: "forward", pace: "correct", pen: false, quick: true },
     practical: { type: "random", difficulty: "normal", amount: "10", customAmount: 10, presentation: "material", pen: false },
   };
   try {
@@ -84,14 +87,18 @@ export function createMigration({ view, escape, time, material, notify, render, 
     const values = pref[page];
     const practical = page === "practical";
     const calc = page === "calc";
+    const oneTable = page === "fill" && values.selected === "comprehensive";
     const header = top(titles[page], calc ? "选题型、设定题量，开始计时练习。" :
       practical ? "按题型、难度和资料呈现方式生成练习。" : "选择公式练习，或用一表通集中计算。");
     const cards = keys => `<div class="preset-grid">${keys.map(key => {
       const label = (calc ? presets : analysisTypes)[key];
       return btn("preset", label, "preset", `data-value="${key}" aria-pressed="${values.selected === key}"`);
     }).join("")}</div>`;
-    const amount = calc ? { 10: "快速（10题）", 15: "正常（15题）", custom: "自定义（5–100题）" } :
-      { 5: "5 题", 10: "10 题", 15: "15 题", 20: "20 题", 25: "25 题", custom: "自定义（1–50题）" };
+    const quantity = page === "fill" ? fillQuestionLimits : { min: calc ? 5 : 1, max: calc ? 100 : 50 };
+    const amount = calc ? { 10: "快速（10题）", 15: "正常（15题）" } : practical ?
+      { 5: "5 题", 10: "10 题", 15: "15 题", 20: "20 题", 25: "25 题" } :
+      { default: `默认（${defaultFillAmount(values.selected)} 题）` };
+    amount.custom = `自定义（${quantity.min}–${quantity.max} 题）`;
     const selectField = (name, label, options) => field(label, `<select name="${name}" data-pref>${select(options, values[name])}</select>`);
     const check = (name, label) => `<label class="checkbox"><input name="${name}" type="checkbox" data-pref ${values[name] ? "checked" : ""}> ${label}</label>`;
     const customDescription = values.custom?.kind === "power"
@@ -104,14 +111,15 @@ export function createMigration({ view, escape, time, material, notify, render, 
       </section>`}
       <section class="surface config-panel"><h2>练习设置</h2><div class="fields">
       ${practical ? selectField("type", "题型", practicalTypes) + selectField("difficulty", "难度", difficultyLabels) +
-        selectField("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) : selectField("layout", "键盘排列", layouts)}
-      ${calc || practical ? selectField("amount", "题量", amount) : `<p class="muted">${["annual", "mean"].includes(values.selected) ? "5 题" : values.selected === "comprehensive" ? "按表格字段填写" : "10 题"}</p>`}
-      ${values.amount === "custom" ? field("自定义题量", limits(calc ? 5 : 1, calc ? 100 : 50, values.customAmount)
+        selectField("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
+        selectField("layout", "键盘排列", layouts) + (calc || values.quick ? selectField("pace", "切题节奏", paces) : "")}
+      ${oneTable ? '<p class="muted">按表格字段填写</p>' : selectField("amount", "题量", amount)}
+      ${!oneTable && values.amount === "custom" ? field("自定义题量", limits(quantity.min, quantity.max, escape(values.customAmount))
         .replace("<input ", '<input data-pref name="customAmount" ')) : ""}
       </div><div class="action-row">${check("pen", "触控笔模式")}${page === "fill" ? check("quick", "快速反馈") : ""}</div>
       <p class="pending">${calc ? "N-back 关闭 · 行为待核验。" : practical ? "出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。"}</p>
-      <div class="action-row">${btn("start", practical ? "开始答题" : "开始练习", "primary")}
-      ${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</section>`;
+      </section><div class="config-actions glass"><div class="action-row">${btn("start", practical ? "开始答题" : "开始练习", "primary")}
+      ${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</div>`;
   }
 
   function customDialog(draft) {
@@ -169,8 +177,12 @@ export function createMigration({ view, escape, time, material, notify, render, 
 
   function config(page) {
     const values = pref[page];
-    const amount = page === "fill" ? (["annual", "mean"].includes(values.selected) ? 5 : 10) : Number(values.amount === "custom" ? values.customAmount : values.amount);
+    const amount = page === "fill" && values.amount === "default" ? defaultFillAmount(values.selected) :
+      Number(values.amount === "custom" ? values.customAmount : values.amount);
     if (page === "calc" && (!Number.isInteger(amount) || amount < 5 || amount > 100)) throw new Error("题量须为 5 至 100 之间的整数。");
+    if (page === "fill" && (!Number.isInteger(amount) || amount < fillQuestionLimits.min || amount > fillQuestionLimits.max)) {
+      throw new Error(`题量须为 ${fillQuestionLimits.min} 至 ${fillQuestionLimits.max} 之间的整数。`);
+    }
     const questions = page === "practical" ? makePracticalSet({ ...values, amount }) :
       makeSet(page, [values.selected], amount, values.custom);
     const label = (page === "practical" ? practicalTypes[values.type] : (page === "calc" ? presets : analysisTypes)[values.selected]);
@@ -207,18 +219,35 @@ export function createMigration({ view, escape, time, material, notify, render, 
     return digits;
   }
 
-  function keypad(digits, submit) {
-    const keys = digits.map(value => [value, value]);
-    keys.splice(9, 0, ["sign", "±"], [".", "."]);
-    keys.push(["left", "‹"], ["right", "›"], ["clear", "清空"], ["backspace", "退格"]);
-    return `<div class="keypad" aria-label="屏幕数字键盘">${keys.map(([key, label]) => btn("key", label, "number-key",
-      `data-value="${key}" ${key === "left" ? 'aria-label="光标左移"' : key === "right" ? 'aria-label="光标右移"' : ""}`)).join("")}
-      ${btn(submit, "确定", "primary keypad-submit")}</div>`;
+  function numberKey(value, label = value, disabled = false) {
+    const names = { left: "光标左移", right: "光标右移", backspace: "退格", sign: "切换正负号" };
+    const named = Object.hasOwn(names, value) ? `aria-label="${names[value]}"` : "";
+    return btn("key", label, `number-key${typeof value !== "number" && value !== "." ? " keypad-utility" : ""}`,
+      `data-value="${value}" ${named} ${disabled ? "disabled" : ""}`);
   }
 
-  function answerInput(label, value = "") {
-    return `<input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
-      aria-label="${label}" value="${escape(value)}" placeholder="输入答案">`;
+  function keypad(digits, action, label = "确定", disabled = false) {
+    const digit = i => numberKey(digits[i], digits[i], disabled);
+    const utility = (key, text) => numberKey(key, text, disabled);
+    return `<div class="keypad" role="group" aria-label="屏幕数字键盘">
+      ${digit(0)}${digit(1)}${digit(2)}${utility("left", "‹")}
+      ${digit(3)}${digit(4)}${digit(5)}${utility("right", "›")}
+      ${digit(6)}${digit(7)}${digit(8)}${utility("clear", "清空")}
+      ${utility("sign", "±")}${digit(9)}${utility(".", ".")}${utility("backspace", "⌫")}
+      ${btn(action, label, "primary keypad-submit thumb-submit")}</div>`;
+  }
+
+  function numericEditor(label, value, locked = false) {
+    return `<div class="numeric-row"><input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
+      enterkeyhint="done" aria-label="${label}" aria-describedby="numeric-error" value="${escape(value)}" placeholder="输入答案" ${locked ? "readonly" : ""}>
+      <div class="numeric-tools">${numberKey("left", "‹", locked)}${numberKey("right", "›", locked)}
+      ${btn("native", '<span class="system-keyboard-icon" aria-hidden="true">⌨︎</span><span class="system-keyboard-label">系统键盘</span>',
+        "secondary system-keyboard", `aria-label="系统键盘" ${locked ? "disabled" : ""}`)}</div></div>`;
+  }
+
+  function advancesAutomatically(question, choice) {
+    if (round.review || round.mode === "fill" && !round.config.quick) return false;
+    return round.config.pace === "all" || round.config.pace === "correct" && isCorrect(question, choice);
   }
 
   function inkPad() {
@@ -227,34 +256,54 @@ export function createMigration({ view, escape, time, material, notify, render, 
 
   function runView() {
     if (!round) return top("练习已结束", "请从配置页开启新一轮练习。");
-    const { config: settings, mode, index, choice, focus, review } = round;
+    const { config: settings, mode, index, choice, review } = round;
     const question = settings.questions[index];
     const practical = mode === "practical" && !review;
     const answered = choice !== undefined;
     const numeric = question.input === "numeric";
-    const footer = `<div class="action-row">${review ? "" : btn("restart", "重新开始")}${btn("ink", "触控笔", "secondary", `aria-pressed="${round.ink}"`)}
-      ${practical ? btn("show-answer", "查看答案") + btn("formula", "查看公式") + btn("submit-round", "提交练习") : ""}</div>`;
-    return `<div class="training migrated-training"><header class="training-toolbar glass">
+    const compactFeedback = numeric && answered && !advancesAutomatically(question, choice);
+    const nextLabel = review ? "返回错题本" : settings.questions.length === index + 1 ? "查看结果" : "下一题";
+    return `<div class="training migrated-training configured-round fit-training${numeric ? " thumb-training" : ""}"><header class="training-toolbar glass">
       ${link(review ? "mistakes" : mode, "‹ 返回", "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
       <span>${index + 1} / ${settings.questions.length}${practical ? ` · ${difficultyLabels[settings.difficulty]}` : ""}</span></div>
-      ${btn("focus", "沉浸模式", "tool-button focus-toggle", `aria-pressed="${focus}"`)}</header>
-      <section class="surface drill"><div class="question-meta"><span>${escape(question.instruction)}</span><span class="run-timer">${timerText()}</span></div>
-      ${mode === "calc" && settings.selected === "addSub2" && settings.amount === 10 && !review ?
-        '<p class="pending">用时参考（原端样本） 合格 28 秒 · 良好 22 秒 · 优秀 18 秒。其他配置待核验。</p>' : ""}
-      ${material(question.data)}<h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${escape(question.prompt)}</h1>
-      ${round.ink ? inkPad() : ""}
-      ${numeric ? `<div class="numeric-row">${answerInput("你的答案", choice ?? round.display ?? question.initial ?? "")}${btn("native", "系统键盘")}</div>` : ""}
-      ${!numeric ? `<div class="answers">${question.options.map((value, ix) =>
+      ${btn("tools", "工具", "tool-button focus-toggle", 'aria-haspopup="dialog"')}</header>
+      ${review ? "" : `<progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${settings.questions.length}"></progress>`}
+      <section class="surface drill fit-stage">
+      <div class="round-reading" role="region" tabindex="0" aria-label="题目与材料">
+        <div class="question-meta"><span>${escape(question.instruction)}</span><span class="run-timer">${timerText()}</span></div>
+        <h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${escape(question.prompt)}</h1>
+        ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}">
+          <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${escape(question.explanation)}</p></div>
+        </div>` : ""}
+        ${material(question.data)}${round.ink ? inkPad() : ""}
+      </div>
+      <div class="answer-dock" role="group" aria-label="答题操作">
+      ${compactFeedback ? `<div class="submitted-answer"><span>你的答案</span><strong>${escape(choice)}</strong></div>` :
+        numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
+        `<div class="answers">${question.options.map((value, ix) =>
         btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${escape(value)}</strong>`,
           `answer ${answered && value === question.answer ? "correct" : answered && value === choice ? "incorrect" : ""}`,
-          `data-value="${ix}" ${answered ? "disabled" : ""}`)).join("")}</div>` : ""}
-      ${errorSlot}
-      ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}" role="status">
-        <div><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${escape(question.explanation)}</p></div>
-        ${review ? link("mistakes", "返回错题本") : btn("next", settings.questions.length === index + 1 ? "查看结果" : "下一题", "primary")}
-      </div>` : ""}
-      ${numeric && !answered ? keypad(round.digits, "numeric-submit") : ""}
-      ${footer}</section></div>`;
+          `data-value="${ix}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
+      ${numeric ? answerError : errorSlot}
+      ${compactFeedback ? `<div class="action-row compact-continue">${review ? link("mistakes", nextLabel, "primary thumb-submit") :
+        btn("next", nextLabel, "primary thumb-submit")}</div>` :
+        numeric ? keypad(round.digits, answered ? "next" : "numeric-submit", answered ? nextLabel : "确定", answered) : ""}
+      ${!numeric && answered && !practical ? `<div class="action-row">${review ? link("mistakes", nextLabel) : btn("next", nextLabel, "primary")}</div>` : ""}
+      <p class="keyboard-tip">${numeric ? "输入答案后按 Enter 确定，再按 Enter 继续。" : `按 1–${question.options.length} 或 ${question.options.length === 2 ? "A / B" : "A–D"} 选择答案。`}</p>
+      </div></section></div>`;
+  }
+
+  function roundTools() {
+    const { config, mode, review, ink, focus } = round;
+    const practical = mode === "practical" && !review;
+    show("练习工具", `<div class="practice-tools">
+      ${btn("focus", "沉浸模式", "secondary", `aria-pressed="${focus}"`)}
+      ${btn("ink", "触控笔", "secondary", `aria-pressed="${ink}"`)}
+      ${review ? "" : btn("restart", "重新开始")}
+      ${practical ? btn("show-answer", "查看答案") + btn("formula", "查看公式") + btn("submit-round", "提交练习", "primary") : ""}
+      </div>${mode === "calc" && config.selected === "addSub2" && config.amount === 10 && !review ?
+        '<p class="pending">用时参考（原端样本） 合格 28 秒 · 良好 22 秒 · 优秀 18 秒。其他配置待核验。</p>' : ""}
+      <div class="action-row">${btn("close", "关闭")}</div>`);
   }
 
   function record(question, selected) {
@@ -274,13 +323,21 @@ export function createMigration({ view, escape, time, material, notify, render, 
     const entry = record(question, value);
     round.entries.push(entry);
     round.choice = value;
+    round.answeredAt = performance.now();
     redraw();
+    const explanation = view.querySelector(".round-reading .feedback");
+    if (explanation) {
+      const region = explanation.closest(".round-reading");
+      if (explanation.getBoundingClientRect().bottom > region.getBoundingClientRect().bottom) {
+        region.scrollTop += explanation.getBoundingClientRect().top - region.getBoundingClientRect().top;
+      }
+    }
     if (round.review) {
       storeAttempts([entry]).then(changed).catch(() => notify("无法保存本次重练。"));
     } else if (round.mode === "practical") {
       next();
-    } else if (round.mode !== "fill" || round.config.quick) {
-      advance = setTimeout(next, 720);
+    } else if (advancesAutomatically(question, value)) {
+      advance = setTimeout(next, isCorrect(question, value) ? 720 : 1500);
     }
   }
 
@@ -291,12 +348,17 @@ export function createMigration({ view, escape, time, material, notify, render, 
       askFinish();
       return;
     }
+    const question = round.config.questions[round.index];
     round.index++;
+    const coming = round.config.questions[round.index];
+    const sameNumericLayout = question.input === "numeric" && coming.input === "numeric" && !question.data && !coming.data;
     round.choice = undefined;
     round.display = undefined;
     round.active = 0;
     round.startTick = document.hidden ? null : performance.now();
-    redraw(true);
+    redraw(!sameNumericLayout);
+    if (coming.input === "numeric" && matchMedia("(pointer: fine)").matches) elementInput()?.focus({ preventScroll: true });
+    else if (sameNumericLayout) view.querySelector("h1")?.focus({ preventScroll: true });
   }
 
   function askFinish() {
@@ -468,8 +530,9 @@ export function createMigration({ view, escape, time, material, notify, render, 
   function fieldDialog(index) {
     const question = oneTableQuestions(table.data)[index];
     if (!question?.computable || table.confirmed) return;
-    show(question.prompt, `${answerInput("字段答案", table.answers[index] ?? "")}${errorSlot}
-      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() });
+    show(question.prompt, `${numericEditor("字段答案", table.answers[index] ?? "")}${answerError}
+      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() })
+      .classList.add("field-keyboard-drawer");
   }
 
   function elementInput() {
@@ -478,26 +541,43 @@ export function createMigration({ view, escape, time, material, notify, render, 
 
   function pushKey(value) {
     const input = elementInput();
-    if (!input) return;
+    if (!input || input.readOnly) return;
     const from = input.selectionStart ?? input.value.length;
     const to = input.selectionEnd ?? from;
     if (value === "clear") input.value = "";
     else if (value === "sign") {
-      if (input.value.startsWith("-")) input.value = input.value.slice(1);
-      else if (input.value.length < 20) input.value = "-" + input.value;
+      if (input.value.startsWith("-")) {
+        input.value = input.value.slice(1);
+        input.setSelectionRange(Math.max(0, from - 1), Math.max(0, to - 1));
+      } else if (input.value.length < 20) {
+        input.value = "-" + input.value;
+        input.setSelectionRange(from + 1, to + 1);
+      }
     } else if (value === "left" || value === "right") {
-      const cursor = value === "left" ? Math.max(0, from - 1) : Math.min(input.value.length, to + 1);
+      const cursor = from !== to ? value === "left" ? from : to :
+        value === "left" ? Math.max(0, from - 1) : Math.min(input.value.length, to + 1);
       input.setSelectionRange(cursor, cursor);
     } else if (value === "backspace") input.setRangeText("", from === to ? Math.max(0, from - 1) : from, to, "end");
     else if (input.value.length - (to - from) < 20) input.setRangeText(value, from, to, "end");
-    input.focus();
+    resetInputError(input);
+    input.focus({ preventScroll: true });
+  }
+
+  function resetInputError(input) {
+    if (!input.hasAttribute("aria-invalid")) return;
+    input.removeAttribute("aria-invalid");
+    message("");
   }
 
   function submitInput(fieldEdit = false) {
     const input = elementInput();
     if (!input || (!fieldEdit && round?.choice !== undefined)) return;
     const value = normalizeAnswer(input.value);
-    if (value === null) return message(input.value.trim() ? "请输入有效数值（最多 20 个字符）。" : "请先输入答案。");
+    if (value === null) {
+      input.setAttribute("aria-invalid", "true");
+      input.focus({ preventScroll: true });
+      return message(input.value.trim() ? "请输入有效数值（最多 20 个字符）。" : "请先输入答案。");
+    }
     if (!fieldEdit) return submitChoice(value);
     const { index, opened } = dialogState;
     table.answers[index] = value;
@@ -573,21 +653,53 @@ export function createMigration({ view, escape, time, material, notify, render, 
     if (!input.matches("[data-pref]")) return;
     pref[currentPage][input.name] = input.type === "checkbox" ? input.checked : input.value;
     savePreferences();
-    if (input.name === "amount") {
+    if (input.name === "amount" || input.name === "quick") {
       redraw();
-      view.querySelector('[name="amount"]')?.focus();
+      view.querySelector(`[name="${input.name}"]`)?.focus({ preventScroll: true });
     }
   });
 
   view.addEventListener("input", event => {
     const input = event.target;
+    if (input.matches(".numeric-answer")) resetInputError(input);
     if (currentPage === "one-table" && input.matches("[data-table-source]")) table.custom[input.dataset.tableSource] = input.value;
   });
 
-  view.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || !event.target.matches(".numeric-answer")) return;
-    event.preventDefault();
-    submitInput(currentPage === "one-table");
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target;
+    if (target.closest("dialog[open]")) {
+      if (event.key === "Enter" && target.matches(".numeric-answer")) {
+        event.preventDefault();
+        submitInput(true);
+      }
+      return;
+    }
+    const practice = view.querySelector(".configured-round");
+    if (!round || !practice || document.querySelector("dialog[open]")) return;
+    if (target !== document.body && !practice.contains(target)) return;
+    if (target.closest("textarea, select, [contenteditable]") || target.matches("input:not(.numeric-answer)")) return;
+    const question = round.config.questions[round.index];
+    if (event.key === "Enter" && !target.closest("button, a")) {
+      if (round.choice !== undefined) {
+        event.preventDefault();
+        if (round.review) location.hash = "mistakes";
+        else next();
+      } else if (question.input === "numeric") {
+        event.preventDefault();
+        submitInput();
+      }
+    } else if (round.choice === undefined && question.input === "numeric" &&
+        !target.matches(".numeric-answer") && /^[0-9.+-]$/.test(event.key)) {
+      event.preventDefault();
+      pushKey(event.key);
+    } else if (round.choice === undefined && question.options) {
+      const index = /^[1-4]$/.test(event.key) ? Number(event.key) - 1 : letters.indexOf(event.key.toUpperCase());
+      if (index >= 0 && index < question.options.length) {
+        event.preventDefault();
+        submitChoice(question.options[index]);
+      }
+    }
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -638,6 +750,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
           } catch (error) { message(error.message); }
         }
         break;
+      case "tools": roundTools(); break;
       case "restart":
         show("重新开始练习？", `<p>当前未提交的答案会清空。</p>${errorSlot}${formActions("confirm-restart")}`);
         break;
@@ -654,25 +767,29 @@ export function createMigration({ view, escape, time, material, notify, render, 
       case "native": {
         const input = elementInput();
         input?.blur();
-        input?.setAttribute("inputmode", "text");
+        input?.setAttribute("inputmode", "decimal");
         input?.focus();
         break;
       }
       case "numeric-submit": submitInput(); break;
       case "choice": submitChoice(round.config.questions[round.index].options[Number(value)]); break;
-      case "next": next(); break;
+      case "next":
+        if ((event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) &&
+            performance.now() - round.answeredAt < 300) break;
+        next();
+        break;
       case "submit-round": askFinish(); break;
       case "finish": await finish(); break;
       case "finish-back": await finish(true); break;
       case "close": close(); break;
       case "focus":
       case "ink": {
-        const input = elementInput();
-        if (input) round.display = input.value;
+        const editor = view.querySelector(".configured-round .numeric-answer");
+        if (editor) round.display = editor.value;
         if (action === "focus") round.focus = !round.focus;
         else round.ink = !round.ink;
         redraw();
-        view.querySelector(`[data-m="${action}"]`)?.focus();
+        view.querySelector('[data-m="tools"]')?.focus({ preventScroll: true });
         break;
       }
       case "ink-clear": {
