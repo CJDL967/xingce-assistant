@@ -1,5 +1,6 @@
 import { validActivity } from "./activities.js";
 import { trackLocalWrite } from "./local-writes.js";
+import { deletedAttempts, markDeletedAttempts, syncState } from "./sync-state.js";
 import { topics } from "./questions.js";
 
 export const schemaVersion = 1;
@@ -60,7 +61,7 @@ const isText = (value, max = 500) => typeof value === "string" && value.length >
 const modes = ["calc", "fill", "practical", "reasoning"];
 const safeNumber = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
-function validAttempt(item) {
+export function validAttempt(item) {
   const question = item?.question;
   if (!question || !Object.hasOwn(topics, question.topic) || !isText(question.key, 200) ||
       !isText(question.prompt) || !isText(question.instruction, 100) || !isText(question.explanation)) return false;
@@ -132,11 +133,14 @@ function storeConnection() {
 
 export async function readAttempts() {
   const db = await storeConnection();
-  return new Promise((resolve, reject) => {
+  const records = new Promise((resolve, reject) => {
     const request = db.transaction("attempts").objectStore("attempts").getAll();
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+  const [items, removed] = await Promise.all([records, deletedAttempts().catch(() => [])]);
+  const hidden = new Set(removed);
+  return items.filter(item => !hidden.has(item.id));
 }
 
 export function storeAttempts(attempts) {
@@ -170,18 +174,30 @@ export function clearPractice(mode) {
 }
 
 async function deletePractice(mode) {
+  const ids = (await readAttempts()).filter(entry => entry.run?.mode === mode).map(entry => entry.id);
+  // Write the deletion before removing the records so a crash cannot revive a cleared entry.
+  if (await syncState("account").catch(() => null)) await markDeletedAttempts(ids);
+  await eraseAttempts(ids);
+}
+
+export function mergeCloudAttempts(entries, removed) {
+  return trackLocalWrite((async () => {
+    await markDeletedAttempts(removed);
+    await eraseAttempts(removed);
+    const hidden = new Set(await deletedAttempts());
+    return saveAttempts(entries.filter(entry => !hidden.has(entry.id)));
+  })());
+}
+
+async function eraseAttempts(ids) {
+  if (!ids.length) return;
   const db = await storeConnection();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("attempts", "readwrite");
-    const cursor = transaction.objectStore("attempts").openCursor();
+    const store = transaction.objectStore("attempts");
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
-    cursor.onsuccess = () => {
-      const entry = cursor.result;
-      if (!entry) return;
-      if (entry.value.run?.mode === mode) entry.delete();
-      entry.continue();
-    };
+    for (const id of ids) store.delete(id);
   });
 }
 

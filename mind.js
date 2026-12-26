@@ -26,8 +26,6 @@ const pending = {
 };
 const btn = (action, label, cls = "secondary", attrs = "") =>
   `<button class="${cls}" type="button" data-mind="${action}" ${attrs}>${label}</button>`;
-const back = hash => `<a class="back-link" href="#${hash}">‹ 返回</a>`;
-const title = (name, hash, detail = "") => `<header class="page-heading">${back(hash)}<h1 tabindex="-1">${name}</h1>${detail ? `<p>${detail}</p>` : ""}</header>`;
 const quizGames = ["text", "flash", "stroop", "rotate"];
 const choiceLabels = ["A", "B", "C", "D"];
 const prettyDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -40,7 +38,7 @@ function modeLabel(game, mode) {
   return "";
 }
 
-export function createMind({ view, escape, time, notify, render }) {
+export function createMind({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, notify, render }) {
   let active;
   let page;
   let tick;
@@ -50,6 +48,7 @@ export function createMind({ view, escape, time, notify, render }) {
   let hasLoaded = false;
   let loading;
   let filter = "";
+  const verification = game => pending[game] ?? "玩法、难度和计分采用网页方案，原端待核验。";
 
   async function refresh(update = true) {
     if (loading) await loading;
@@ -64,18 +63,16 @@ export function createMind({ view, escape, time, notify, render }) {
   }
 
   function show(name, text, actions) {
-    view.querySelector("dialog")?.remove();
-    view.insertAdjacentHTML("beforeend", `<dialog class="dialog" aria-labelledby="mind-dialog-label"><div class="dialog-inner">
-      <h2 id="mind-dialog-label">${name}</h2>${text}<div class="action-row">${actions}</div></div></dialog>`);
-    modal = view.querySelector("dialog");
-    modal.showModal();
+    modal = openModal("mind-dialog-label", name, `${text}<div class="action-row">${actions}</div>`);
   }
 
   function home() {
-    return `${title("思维能力训练", "home", "选择一项训练。各项规则与记录可在入口查看。")}
-      ${mindGroups.map(([group, games]) => `<section class="surface config-panel"><h2>${group}</h2>
-        <div class="preset-grid mind-links">${Object.entries(games).map(([game, label]) => `<a class="secondary" href="#mind/${game}">${label}</a>`).join("")}</div></section>`).join("")}
-      <a class="secondary" href="#mind-history">思维训练历史</a>`;
+    const marks = ["target", "grid", "spark", "focus"];
+    return `${heading("思维能力训练", "", "home")}
+      <div class="mind-catalog">${mindGroups.map(([group, games], index) => `<section class="surface mind-group"><h2 class="panel-title">${icon(marks[index])}${group}</h2>
+        <div class="mind-links">${Object.entries(games).map(([game, label]) =>
+          `<a href="#mind/${game}"><span>${label}</span>${icon("arrow")}</a>`).join("")}</div></section>`).join("")}</div>
+      <div class="action-row"><a class="secondary" href="#mind-history">${icon("book")}思维训练历史</a></div>`;
   }
 
   function intro(game) {
@@ -84,11 +81,11 @@ export function createMind({ view, escape, time, notify, render }) {
       game === "memory" ? ["入门", "进阶", "挑战"].map((label, i) => btn("launch", `${label} ${i + 3}×${i + 3}`, "secondary", `data-mode="${i + 3}"`)).join("") :
       game === "stroop" ? btn("launch", "难度 1 · 开始", "primary", 'data-mode="standard"') :
       btn("launch", "马上开始", "primary", `data-mode="${game === "twentyfour" ? "normal" : "standard"}"`);
-    return `${title(mindNames[game], "thinking", info[game])}<section class="surface config-panel"><h2>${["schulte", "memory", "stroop"].includes(game) ? "选择难度" : "训练规则"}</h2>
+    return `${heading(mindNames[game], info[game], "thinking")}<section class="surface config-panel"><h2>${["schulte", "memory", "stroop"].includes(game) ? "选择难度" : "训练设置"}</h2>
       ${game === "guess" ? "<p>例如，答案 1234，猜 1234 得 4A0B；猜 4521 得 0A3B。</p>" : ""}
       ${game === "twentyfour" ? "<p>正常模式每张卡小于 10；挑战模式至少一张卡不小于 10。</p>" : ""}
-      <p class="pending">${pending[game] ?? "此入口已观察。玩法、难度和计分采用网页方案，原端待核验。"}</p>
-      <div class="action-row">${difficulty}<a class="secondary" href="#mind-history">训练历史</a></div></section>`;
+      <div class="action-row mind-launch">${difficulty}<a class="quiet" href="#mind-history">训练历史${icon("arrow")}</a></div>
+      ${ruleNote(verification(game))}</section>`;
   }
 
   function nextQuiz(state) {
@@ -156,10 +153,10 @@ export function createMind({ view, escape, time, notify, render }) {
   function bestLines(state) {
     if (state.game === "rolling") {
       const matches = entries.filter(item => item.game === "rolling");
-      return `<p class="muted">历史最高 ${matches.length ? Math.max(...matches.map(item => item.score)) : "—"}</p>`;
+      return `<p class="mind-best muted">历史最高 ${matches.length ? Math.max(...matches.map(item => item.score)) : "—"}</p>`;
     }
     const best = bestTimes(entries, state.game, state.mode);
-    return `<p class="muted">历史最佳 ${time(best.best)} · 今日最佳 ${time(best.today)}</p>`;
+    return `<p class="mind-best muted">历史最佳 ${time(best.best)} · 今日最佳 ${time(best.today)}</p>`;
   }
 
   async function finish(passed) {
@@ -226,13 +223,13 @@ export function createMind({ view, escape, time, notify, render }) {
   }
 
   function twentyFourView(state) {
-    return `<p class="muted">${modeLabel(state.game, state.mode)}</p><ol class="mind-progress" aria-label="组内进度">${Array.from({ length: state.total }, (_, i) =>
+    return `<ol class="mind-progress" aria-label="组内进度">${Array.from({ length: state.total }, (_, i) =>
       `<li class="${i < state.score ? "done" : ""}"><span class="sr-only">第 ${i + 1} 题${i < state.score ? "完成" : "未完成"}</span></li>`).join("")}</ol>
       <div class="mind-cards">${state.cards.map((card, index) => card ? btn("card", writeFraction(card), `mind-cell ${state.selected === index ? "selected" : ""}`,
         `data-index="${index}" aria-pressed="${state.selected === index}" ${state.locked || state.done ? "disabled" : ""}`) : '<span class="mind-card-empty" aria-hidden="true">—</span>').join("")}</div>
       ${!state.done ? `<div class="mind-keys">${operations.map(op => btn("operator", op, `secondary ${state.op === op ? "selected" : ""}`,
         `data-value="${op}" aria-pressed="${state.op === op}" ${state.locked || state.selected === undefined ? "disabled" : ""}`)).join("")}</div>
-        <div class="action-row">${state.locked ? btn("next-24", "下一题", "primary") : ""}${btn("mode", "模式")}${btn("reset-cards", "重置", "secondary", state.locked ? "disabled" : "")}${btn("hint", "提示")}${btn("rules", "玩法")}</div>` : ""}`;
+        <div class="action-row mind-game-tools">${btn("mode", "模式")}${btn("reset-cards", "重置", "secondary", state.locked ? "disabled" : "")}${btn("hint", "提示")}</div>` : ""}`;
   }
 
   function pattern(cells) {
@@ -267,22 +264,29 @@ export function createMind({ view, escape, time, notify, render }) {
     const result = s.done ? `<div class="feedback ${s.passed ? "success" : ""}" role="status"><strong>${resultText(s)}</strong></div>
       <div class="action-row">${btn("again", "再来一次", "primary")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>` : "";
     const status = s.feedback && !s.done ? `<p class="mind-feedback" role="status">${escape(s.feedback)}</p>` : "";
-    const tools = s.done ? "" : `<div class="action-row">${["schulte", "rolling", "memory"].includes(game) ? btn("rules", "训练说明") + btn("restart", "重新训练") : ""}
+    const tools = s.done ? "" : `<div class="action-row">${["schulte", "rolling", "memory"].includes(game) ? btn("restart", "重新训练") : ""}
       ${quizGames.includes(game) && s.feedback !== undefined && game !== "stroop" ? btn("quiz-next", "继续", "primary") : ""}
       ${game !== "guess" ? btn("end", "结束训练") : ""}</div>`;
-    return `<div class="training migrated-training">${title(mindNames[game], `mind/${game}`, `${modeLabel(game, s.mode)}`)}
-      <section class="surface drill">${scoreboard(s)}${body}${status}${result}${tools}
-      ${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}<p class="pending">${pending[game] ?? "网页训练规则 · 原端待核验"}</p></section></div>`;
+    return `<div class="training migrated-training mind-training"><header class="training-toolbar glass">
+      <a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>
+      <div class="training-title"><h1 tabindex="-1">${mindNames[game]}</h1>${modeLabel(game, s.mode) ? `<span>${modeLabel(game, s.mode)}</span>` : ""}</div>
+      ${btn("rules", "玩法", "tool-button focus-toggle", 'aria-haspopup="dialog"')}
+      </header>
+      <section class="surface drill">${scoreboard(s)}${body}${status}
+      ${s.locked && !s.done && game === "twentyfour" ? `<div class="action-row compact-continue">${btn("next-24", "下一题", "primary")}</div>` : ""}
+      ${result}${tools}${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}</section></div>`;
   }
 
   function history() {
     const sorted = entries.filter(item => !filter || item.game === filter).sort((a, b) => b.at - a.at);
-    return `${title("思维训练历史", "thinking", "用时和成绩按训练项目记录。")}
+    return `${heading("思维训练历史", "", "thinking")}
       <div class="history-controls"><label class="field"><span>训练项目</span><select data-mind-filter><option value="">全部项目</option>
       ${Object.entries(mindNames).map(([id, name]) => `<option value="${id}" ${filter === id ? "selected" : ""}>${name}</option>`).join("")}</select></label></div>
       <section class="review-list">${sorted.length ? sorted.map(item => `<article class="surface history-row"><div><h2>${mindNames[item.game]}</h2>
-        <p>${prettyDate.format(item.at)} · ${modeLabel(item.game, item.mode)} ${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}
-        · ${time(item.elapsed)}</p></div></article>`).join("") : `<div class="surface empty"><p>${hasLoaded ? "暂无训练记录" : "正在读取"}</p></div>`}</section>`;
+        <p>${prettyDate.format(item.at)}${modeLabel(item.game, item.mode) ? ` · ${modeLabel(item.game, item.mode)}` : ""}</p></div>
+        <span class="history-score"><strong>${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}</strong>${time(item.elapsed)}</span></article>`).join("") :
+        hasLoaded ? emptyState("book", "暂无训练记录", filter ? "所选项目还没有训练成绩。" : "完成一次训练后，可以在这里查看成绩。",
+          '<a class="secondary" href="#thinking">选择训练</a>') : '<p role="status" class="muted">正在读取训练记录…</p>'}</section>`;
   }
 
   function tileHit(index) {
@@ -447,7 +451,7 @@ export function createMind({ view, escape, time, notify, render }) {
         show("结束本次训练？", "<p>当前进度不会记入历史。</p>", `<a class="primary" href="#mind/${game}">结束训练</a>` + btn("close", "继续训练"));
         break;
       case "close": modal?.close(); break;
-      case "rules": show("训练说明", `<p>${info[game]}</p>`, btn("close", "我知道了")); break;
+      case "rules": show("训练说明", `<p>${info[game]}</p>${ruleNote(verification(game))}`, btn("close", "我知道了")); break;
       case "tile": tileHit(Number(index)); break;
       case "sudoku-cell": s.selected = Number(index); render(); break;
       case "sudoku-value":

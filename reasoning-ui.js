@@ -5,11 +5,8 @@ export const reasoningPages = ["reasoning", "reasoning-run", "reasoning-result"]
 const key = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
 const letters = ["A", "B", "C", "D"];
-const banner = '<p class="pending">题目生成和十题结算为网页规则。原端完整题库、排序与结算待核验。</p>';
 const btn = (action, label, classes = "secondary", attrs = "") =>
   `<button class="${classes}" type="button" data-reason="${action}" ${attrs}>${label}</button>`;
-const back = href => `<a class="back-link" href="#${href}">‹ 返回</a>`;
-const title = (text, href, detail) => `<header class="page-heading">${back(href)}<h1 tabindex="-1">${text}</h1><p>${detail}</p></header>`;
 
 function getPrefs() {
   try {
@@ -27,10 +24,11 @@ function storePrefs(values) {
   try {
     const all = JSON.parse(localStorage.getItem(key)) ?? {};
     localStorage.setItem(key, JSON.stringify({ ...all, reasoning: values }));
+    window.dispatchEvent(new Event("xingce:preferences-changed"));
   } catch { /* Training also works without saved preferences. */ }
 }
 
-export function createReasoning({ view, attempts, escape, time, notify, render, changed }) {
+export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, changed }) {
   const pref = getPrefs();
   let session;
   let current;
@@ -38,19 +36,19 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
   let points = [];
   let resumeSelection;
   const stats = () => summarize(attempts().filter(entry => entry.run?.mode === "reasoning" && entry.at > pref.resetAt));
-  const controls = () => `<div class="action-row">${btn("select-all", "全选")}${btn("select-none", "取消全选")}</div>`;
+  const controls = () => `<div class="action-row">${btn("select-all", "全选", "quiet")}${btn("select-none", "取消全选", "quiet")}</div>`;
   const inkPad = () => '<div class="ink-area reason-ink"><canvas width="720" height="210" aria-label="演算草稿"></canvas>' +
     btn("ink-clear", "清除笔迹") + "</div>";
 
   function config() {
-    return `${title("数字推理专项", "home", "选题型，练习判断数列和图形的规律。")}
-      <section class="surface config-panel"><h2>题型 · 10 题</h2>${controls()}
+    return `${heading("数字推理专项", "", "home")}
+      <section class="surface config-panel"><div class="selection-heading"><h2>题型 · 10 题</h2>${controls()}</div>
       <div class="preset-grid">${Object.entries(reasoningTypes).map(([id, label]) => `<label class="reason-type">
         <input type="checkbox" data-reason-type="${id}" ${pref.selected.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
-      <div class="fields"><label class="field"><span>键盘排列</span><select data-reason-layout>
-        ${Object.entries(layouts).map(([id, label]) => `<option value="${id}" ${pref.layout === id ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
-      <label class="checkbox"><input type="checkbox" data-reason-pen ${pref.pen ? "checked" : ""}> 触控笔模式</label>
-      ${banner}</section><div class="config-actions glass"><div class="action-row">${pref.selected.length ? btn("start", "开始练习", "primary") : ""}
+      <div class="practice-preferences reason-preferences">${preferenceChoices("reason-layout", "键盘排列", layouts, pref.layout, "data-reason-layout")}</div>
+      <div class="practice-switches">${preferenceSwitch("reason-pen", "触控笔模式", pref.pen, "data-reason-pen")}</div>
+      ${ruleNote("题目生成和十题结算为网页规则。原端完整题库、排序与结算待核验。")}</section>
+      <div class="config-actions glass"><div class="action-row">${pref.selected.length ? btn("start", "开始练习", "primary") : ""}
       <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
@@ -60,11 +58,7 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
   }
 
   function showDialog(titleText, text, actions = btn("dismiss", "关闭")) {
-    view.querySelector("dialog")?.remove();
-    view.insertAdjacentHTML("beforeend", `<dialog class="dialog" aria-labelledby="reason-modal-title"><div class="dialog-inner">
-      <h2 id="reason-modal-title">${titleText}</h2><p>${escape(text)}</p><div class="action-row">${actions}</div></div></dialog>`);
-    dialog = view.querySelector("dialog");
-    dialog.showModal();
+    dialog = openModal("reason-modal-title", titleText, `<p>${escape(text)}</p><div class="action-row">${actions}</div>`);
   }
 
   function hotkeys() {
@@ -83,13 +77,13 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
   }
 
   function run() {
-    if (!session) return `${title("综合训练", "reasoning", "请先选择题型。")}`;
+    if (!session) return heading("综合训练", "请先选择题型。", "reasoning");
     const { index, questions, selection, hotkeys: keys, ink, reveal, saving } = session;
     const question = questions[index];
     const entry = session.entries[index];
     const correct = entry && entry.selected === question.answer;
-    return `<div class="training migrated-training fit-training"><header class="training-toolbar glass">
-      <a class="tool-button" href="#reasoning">‹ 返回</a><div class="training-title"><strong>${question.variant}</strong>
+    return `<div class="training migrated-training fit-training thumb-training reasoning-training"><header class="training-toolbar glass">
+      <a class="tool-button" href="#reasoning">${icon("left")}返回</a><div class="training-title"><strong>${question.variant}</strong>
       <span>${index + 1} / 10 · 综合训练</span></div>${btn("pen", "触控笔", "tool-button focus-toggle", `aria-pressed="${ink}"`)}
       </header><progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${questions.length}"></progress>
       <section class="drill surface fit-stage">
@@ -97,30 +91,40 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
       <p class="question-meta reason-stats" aria-live="polite">${userStats()}</p>
       <h1 class="word-problem" tabindex="-1">${escape(question.prompt)}</h1>
       ${entry ? `<div class="feedback ${correct ? "success" : "failure"}" role="status"><div><strong>${correct ? "回答正确" : "回答错误"}</strong>
-        <p>正确答案：${escape(question.answer)} · ${escape(question.explanation)}</p></div></div>` : ""}
-      ${reveal ? `<p class="muted reason-explanation">${escape(question.explanation)}</p>` : ""}
+        <p>正确答案：${escape(question.answer)}</p><p id="reason-explanation" class="${reveal ? "reason-explanation" : ""}">${escape(question.explanation)}</p></div></div>` : ""}
       ${ink ? inkPad() : ""}
       </div><div class="answer-dock" role="group" aria-label="答题操作">
-      <div class="answers reason-answers">${question.options.map((value, index) => btn("choice",
-        `<span class="answer-key">${letters[index]}</span><strong>${escape(value)}</strong><kbd class="choice-hotkey">${keys[index]}</kbd>`,
-        `answer ${entry ? value === question.answer ? "correct" : value === entry.selected ? "incorrect" : "" : index === selection ? "selected" : ""}`,
-        `data-value="${index}" aria-pressed="${index === selection}" ${entry || saving ? "disabled" : ""}`)).join("")}</div>
-      <div class="action-row">${entry ? btn("explain", reveal ? "收起解析" : "查看解析") + btn("next", index === 9 ? "查看结果" : "下一题", "primary") :
+      <div class="answers reason-answers">${question.options.map((value, index) => {
+        const state = entry ? value === question.answer ? "correct" : value === entry.selected ? "incorrect" : "" : index === selection ? "selected" : "";
+        const badge = state === "correct" ? '✓<span class="sr-only">正确答案</span>' :
+          state === "incorrect" ? '×<span class="sr-only">你的选择，回答错误</span>' : "";
+        return btn("choice", `<span class="answer-key">${letters[index]}</span><strong>${escape(value)}</strong>
+          <span class="choice-hotkey">${badge || `<kbd>${keys[index]}</kbd>`}</span>`,
+          `answer ${state}`, `data-value="${index}" aria-pressed="${index === selection}" ${entry || saving ? "disabled" : ""}`);
+      }).join("")}</div>
+      <div class="action-row reason-actions">${entry ? btn("next", index === 9 ? "查看结果" : "下一题", "primary") :
         btn("confirm", "确认答案", "primary", selection === undefined || saving ? "disabled" : "")}
+      ${entry ? btn("explain", reveal ? "恢复题目位置" : "定位解析", "secondary", `aria-controls="reason-explanation" aria-pressed="${reveal}"`) : ""}
       ${btn("reset", "重置统计")}</div></div></section></div>`;
   }
 
-  function result() {
-    if (!session || session.entries.length !== 10) return `${title("练习结果", "reasoning", "请在训练页完成题组。")}`;
-    const summary = summarize(session.entries);
-    return `${title("练习结果", "reasoning", "本次数字推理 · 10 题")}
+  function result(key) {
+    const items = key ? attempts().filter(item => item.run?.id === key && item.run.mode === "reasoning")
+      .sort((a, b) => a.run.position - b.run.position) : session?.entries;
+    if (items?.length !== 10) return `${heading("练习结果", "", "reasoning")}
+      ${emptyState("book", "暂无完整结果", "完成一组数字推理后，可以在这里逐题复盘。", '<a href="#history/reasoning" class="secondary">查看练习历史</a>')}`;
+    const summary = summarize(items);
+    return `${heading("练习结果", "本次数字推理 · 10 题", "reasoning")}
       <section class="surface config-panel"><dl class="summary-list"><div><dt>答对</dt><dd>${summary.correct} / 10</dd></div>
-      <div><dt>用时</dt><dd>${time(summary.elapsed)}</dd></div></dl><div class="action-row">${btn("repeat", "再练一次", "primary")}
-      <a class="secondary" href="#history/reasoning">练习历史</a></div></section>
-      <section class="review-list">${session.entries.map(({ question, selected, elapsed }, index) =>
-        `<article class="surface review-card"><div class="question-meta"><span>第 ${index + 1} 题 · ${question.variant}</span>
-        <span>${time(elapsed)}</span></div><h3>${escape(question.prompt)}</h3><p>${selected === question.answer ? "回答正确" : "回答错误"} · 你的选择 ${escape(selected)} · 正确 ${escape(question.answer)}</p>
-        <p class="muted">${escape(question.explanation)}</p></article>`).join("")}</section>`;
+      <div><dt>总用时</dt><dd>${time(summary.elapsed)}</dd></div></dl></section>
+      <section class="review-list">${items.map(({ question, selected, elapsed }, index) =>
+        `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${index + 1} 题 · ${escape(question.variant)}</span>
+        <span class="status-tag ${selected === question.answer ? "right-text" : "wrong-text"}">${selected === question.answer ? "回答正确" : "回答错误"}</span></div>
+        <h2>${escape(question.prompt)}</h2><dl class="review-answers"><div><dt>你的选择</dt><dd>${escape(selected)}</dd></div>
+        <div><dt>正确答案</dt><dd>${escape(question.answer)}</dd></div><div><dt>单题用时</dt><dd>${time(elapsed)}</dd></div></dl>
+        <p class="muted review-explanation">${escape(question.explanation)}</p></article>`).join("")}</section>
+      <div class="config-actions glass"><div class="action-row">${(resumeSelection ?? pref.selected).length ? btn("repeat", "再练一组", "primary") : ""}
+        <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
   async function confirm() {
@@ -135,6 +139,7 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
     try {
       await storeAttempts([entry]);
       active.entries.push(entry);
+      active.answeredAt = performance.now();
       await changed();
     } catch {
       notify("本次作答保存失败，请重试。");
@@ -142,7 +147,7 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
       active.saving = false;
       if (active === session && current === "reasoning-run") {
         render();
-        view.querySelector(active.entries[active.index] ? '[data-reason="next"]' : '[data-reason="confirm"]')?.focus();
+        view.querySelector(active.entries[active.index] ? '[data-reason="next"]' : '[data-reason="confirm"]')?.focus({ preventScroll: true });
       }
     }
   }
@@ -199,9 +204,17 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
   });
 
   document.addEventListener("keydown", event => {
-    if (current !== "reasoning-run" || !/^\d$/.test(event.key) || event.altKey || event.ctrlKey || event.metaKey ||
-        event.repeat || dialog?.open || event.defaultPrevented) return;
-    const index = session?.hotkeys.indexOf(Number(event.key)) ?? -1;
+    if (current !== "reasoning-run" || !session || event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
+        event.repeat || document.querySelector("dialog[open]") || event.defaultPrevented) return;
+    const target = event.target;
+    if (target.closest("input, textarea, select, [contenteditable]")) return;
+    if (event.key === "Enter" && (!target.closest("a, button") || target.closest('[data-reason="choice"]'))) {
+      const action = session.entries[session.index] ? "next" : "confirm";
+      event.preventDefault();
+      view.querySelector(`[data-reason="${action}"]`)?.click();
+      return;
+    }
+    const index = /^\d$/.test(event.key) ? session.hotkeys.indexOf(Number(event.key)) : letters.indexOf(event.key.toUpperCase());
     if (index >= 0) {
       event.preventDefault();
       select(index);
@@ -223,9 +236,11 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
       case "start": launch(pref.selected); break;
       case "choice": select(Number(value)); draw(); break;
       case "confirm": await confirm(); draw(); break;
-      case "repeat": launch(resumeSelection); break;
+      case "repeat": launch(resumeSelection ?? pref.selected); break;
       case "next":
-        if (session.index === 9) location.hash = "reasoning-result";
+        if ((event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) &&
+            performance.now() - session.answeredAt < 300) break;
+        if (session.index === 9) location.replace(`#reasoning-result/${encodeURIComponent(session.id)}`);
         else {
           session.index++;
           session.selection = undefined;
@@ -236,7 +251,16 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
           render(true);
         }
         break;
-      case "explain": session.reveal = !session.reveal; render(); draw(); break;
+      case "explain": {
+        session.reveal = !session.reveal;
+        render();
+        draw();
+        const reading = view.querySelector(".round-reading");
+        const explanation = reading.querySelector(".reason-explanation");
+        if (explanation) reading.scrollTop = explanation.getBoundingClientRect().top - reading.getBoundingClientRect().top;
+        view.querySelector('[data-reason="explain"]')?.focus({ preventScroll: true });
+        break;
+      }
       case "pen":
         session.ink = !session.ink;
         render();
@@ -246,7 +270,7 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
       case "ink-clear": points = []; draw(); break;
       case "reset":
         showDialog("重置累计统计？", "统计从现在重新计数。历史、错题和备份记录继续保留。",
-          btn("reset-yes", "重置显示统计", "primary") + btn("dismiss", "取消"));
+          btn("dismiss", "取消", "secondary", "autofocus") + btn("reset-yes", "重置显示统计", "danger-button"));
         break;
       case "reset-yes":
         pref.resetAt = Date.now();
@@ -260,11 +284,12 @@ export function createReasoning({ view, attempts, escape, time, notify, render, 
   });
 
   return {
-    render(page) {
+    reloadPreferences: () => Object.assign(pref, getPrefs()),
+    render(page, key) {
       current = page;
       if (page === "reasoning") return config();
       if (page === "reasoning-run") return run();
-      if (page === "reasoning-result") return result();
+      if (page === "reasoning-result") return result(key);
       return "";
     },
   };

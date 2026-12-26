@@ -4,7 +4,7 @@ import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts,
 export const migrationPages = ["calc", "fill", "practical", "round", "result", "history", "detail", "one-table"];
 const titles = { calc: "基础计算练习", fill: "资料分析填空题", practical: "资料分析实战题", reasoning: "数字推理专项" };
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
-const paces = { correct: "答对自动，答错停留", all: "每题自动", manual: "每题手动" };
+const paces = { correct: ["答对自动", "答错停留"], all: "每题自动", manual: "每题手动" };
 const letters = ["A", "B", "C", "D"];
 const groups = [
   ["综合", ["comprehensive"]],
@@ -12,17 +12,16 @@ const groups = [
   ["比重相关", ["percent", "fractionLow", "fractionHigh", "baseShare", "compareFraction", "mean"]],
 ];
 const preferenceKey = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
+const draftKey = `xingce:round-draft:${new URL("./", import.meta.url).pathname}`;
 const defaultFillAmount = topic => ["annual", "mean"].includes(topic) ? 5 : 10;
 
 const option = (key, label, current) => `<option value="${key}" ${String(key) === String(current) ? "selected" : ""}>${label}</option>`;
 const select = (items, current) => Object.entries(items).map(([key, label]) => option(key, label, current)).join("");
 const btn = (action, label, kind = "secondary", extra = "") => `<button class="${kind}" type="button" data-m="${action}" ${extra}>${label}</button>`;
 const link = (hash, label, kind = "secondary") => `<a class="${kind}" href="#${hash}">${label}</a>`;
-const top = (page, copy, back = "home") => `<header class="page-heading"><a class="back-link" href="#${back}">‹ 返回</a><h1 tabindex="-1">${page}</h1><p>${copy}</p></header>`;
 const errorSlot = '<p class="form-error" role="alert"></p>';
 const answerError = '<p class="form-error" id="numeric-error" role="alert"></p>';
 const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
-const dialog = (title, body) => `<dialog class="dialog" id="migration-dialog" aria-labelledby="migration-dialog-title"><div class="dialog-inner"><h2 id="migration-dialog-title">${title}</h2>${body}</div></dialog>`;
 const formActions = (ok, label = "确定") => `<div class="action-row">${btn(ok, label, "primary")}${btn("close", "取消")}</div>`;
 const limits = (min, max, value) => `<input type="number" min="${min}" max="${max}" step="1" value="${value}">`;
 
@@ -41,27 +40,70 @@ function loadPreferences() {
   return preferences;
 }
 
-export function createMigration({ view, escape, time, material, notify, render, attempts, changed }) {
+function loadDraft() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(draftKey));
+    if (saved?.version !== 1) return;
+    const { round } = saved;
+    if (["calc", "fill", "practical"].includes(round?.mode) &&
+        Array.isArray(round.config?.questions) && round.config.amount === round.config.questions.length &&
+        Number.isInteger(round.index) && round.index >= 0 && round.config.questions[round.index] &&
+        Array.isArray(round.entries) && round.entries.length === round.index + Number(round.choice !== undefined) &&
+        Array.isArray(round.digits) && round.digits.length === 10 &&
+        Number.isFinite(round.active) && typeof round.id === "string") return round;
+  } catch { /* In-progress practice still works in memory. */ }
+}
+
+export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, attempts, changed }) {
   const pref = loadPreferences();
+  const top = (title, detail, back = "home") => heading(title, detail, back);
+  let draft = loadDraft();
   let round;
-  let resultId;
   let currentPage;
   let table;
   let dialogState;
   let advance;
   let timer;
+  let checkpointTimer;
+  let resultFilter = { id: null, wrongOnly: false };
   const histories = Object.fromEntries(Object.keys(titles).map(mode => [mode, { page: 1, label: "" }]));
   let historyMode;
+  let historyDetail;
   const alphabetic = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
   function savePreferences() {
     try {
       const saved = JSON.parse(localStorage.getItem(preferenceKey)) ?? {};
       localStorage.setItem(preferenceKey, JSON.stringify({ ...saved, ...pref }));
+      window.dispatchEvent(new Event("xingce:preferences-changed"));
     } catch { /* Practice remains available. */ }
   }
 
   function redraw(focus = false) { render(focus); }
+
+  function saveDraft(captureInput = true) {
+    clearTimeout(checkpointTimer);
+    if (!round || round.review || round.saved) return;
+    const input = captureInput && view.querySelector(".configured-round .numeric-answer:not([readonly])");
+    if (input && round.choice === undefined) round.display = input.value;
+    draft = { ...round, startTick: null, answeredAt: undefined, active: round.choice === undefined ? elapsed() : round.active, saving: false };
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ version: 1, round: draft }));
+    } catch { /* The same page can still resume practice from memory. */ }
+  }
+
+  function clearDraft(id) {
+    if (draft?.id !== id) return;
+    clearTimeout(checkpointTimer);
+    draft = undefined;
+    try { sessionStorage.removeItem(draftKey); }
+    catch { /* Storage is unavailable. */ }
+  }
+
+  function resumeDraft() {
+    if (round && !round.saved) return;
+    round = draft && { ...draft, answeredAt: undefined, startTick: document.hidden || draft.choice !== undefined ? null : performance.now() };
+  }
 
   function message(text, container = view.querySelector("dialog[open]") ?? view) {
     const slot = container.querySelector(".form-error");
@@ -70,11 +112,9 @@ export function createMigration({ view, escape, time, material, notify, render, 
   }
 
   function show(title, body, state) {
-    view.querySelector("dialog")?.remove();
-    view.insertAdjacentHTML("beforeend", dialog(title, body));
     dialogState = state;
-    const modal = view.querySelector("dialog");
-    modal.showModal();
+    const modal = openModal("migration-dialog-title", title, body);
+    modal.id = "migration-dialog";
     return modal;
   }
 
@@ -87,38 +127,41 @@ export function createMigration({ view, escape, time, material, notify, render, 
     const values = pref[page];
     const practical = page === "practical";
     const calc = page === "calc";
+    const resumable = draft?.mode === page;
     const oneTable = page === "fill" && values.selected === "comprehensive";
-    const header = top(titles[page], calc ? "选题型、设定题量，开始计时练习。" :
-      practical ? "按题型、难度和资料呈现方式生成练习。" : "选择公式练习，或用一表通集中计算。");
+    const header = top(titles[page], !calc && !practical ? "公式估算、比较与一表通。" : "");
     const cards = keys => `<div class="preset-grid">${keys.map(key => {
       const label = (calc ? presets : analysisTypes)[key];
       return btn("preset", label, "preset", `data-value="${key}" aria-pressed="${values.selected === key}"`);
     }).join("")}</div>`;
     const quantity = page === "fill" ? fillQuestionLimits : { min: calc ? 5 : 1, max: calc ? 100 : 50 };
-    const amount = calc ? { 10: "快速（10题）", 15: "正常（15题）" } : practical ?
+    const amount = calc ? { 10: ["快速", "10 题"], 15: ["正常", "15 题"] } : practical ?
       { 5: "5 题", 10: "10 题", 15: "15 题", 20: "20 题", 25: "25 题" } :
-      { default: `默认（${defaultFillAmount(values.selected)} 题）` };
-    amount.custom = `自定义（${quantity.min}–${quantity.max} 题）`;
-    const selectField = (name, label, options) => field(label, `<select name="${name}" data-pref>${select(options, values[name])}</select>`);
-    const check = (name, label) => `<label class="checkbox"><input name="${name}" type="checkbox" data-pref ${values[name] ? "checked" : ""}> ${label}</label>`;
+      { default: ["默认", `${defaultFillAmount(values.selected)} 题`] };
+    amount.custom = "自定义";
+    const choices = (name, label, options) => preferenceChoices(name, label, options, values[name], "data-pref");
+    const toggle = (name, label) => preferenceSwitch(name, label, values[name], "data-pref");
     const customDescription = values.custom?.kind === "power"
       ? `幂运算 · ${values.custom.powers.map(value => value === 2 ? "平方" : "立方").join("、")} · ${values.custom.baseMode === "range" ? `底数 ${values.custom.baseMin} 至 ${values.custom.baseMax}` : `底数 ${values.custom.baseDigits} 位`}`
       : values.custom ? `首数 ${values.custom.digits} 位 · ${values.custom.operations.join("、")} · 第二个数 ${values.custom.mode === "fixed" ? values.custom.fixed : values.custom.mode === "range" ? `${values.custom.min} 至 ${values.custom.max}` : `${values.custom.secondDigits} 位`}` : "";
-    return `${header}${practical ? "" : `<section class="surface config-panel">
+    return `${header}<div class="practice-config${practical ? "" : " practice-config-split"}">${practical ? "" : `<section class="surface config-panel">
       <h2>题型</h2>${calc ? cards(Object.keys(presets)) : groups.map(([label, keys]) => `<h3>${label}</h3>${cards(keys)}`).join("")}
       ${calc && values.selected === "custom" ? `<p class="muted">${escape(customDescription)}</p>` : ""}
       ${calc && ["times11", "times15"].includes(values.selected) ? '<p class="muted">两位数固定乘法共有 90 道不同的算式，超过 90 题后会出现重复题。</p>' : ""}
       </section>`}
-      <section class="surface config-panel"><h2>练习设置</h2><div class="fields">
-      ${practical ? selectField("type", "题型", practicalTypes) + selectField("difficulty", "难度", difficultyLabels) +
-        selectField("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
-        selectField("layout", "键盘排列", layouts) + (calc || values.quick ? selectField("pace", "切题节奏", paces) : "")}
-      ${oneTable ? '<p class="muted">按表格字段填写</p>' : selectField("amount", "题量", amount)}
-      ${!oneTable && values.amount === "custom" ? field("自定义题量", limits(quantity.min, quantity.max, escape(values.customAmount))
+      <section class="surface config-panel"><h2>练习设置</h2><div class="practice-preferences">
+      ${practical ? field("题型", `<select name="type" data-pref>${select(practicalTypes, values.type)}</select>`) +
+        choices("difficulty", "难度", difficultyLabels) + choices("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
+        choices("layout", "键盘排列", layouts) + (calc || values.quick ? choices("pace", "切题节奏", paces) : "")}
+      ${oneTable ? '<p class="muted">按表格字段填写</p>' : choices("amount", "题量", amount)}
+      ${!oneTable && values.amount === "custom" ? field(`自定义题量（${quantity.min}–${quantity.max} 题）`, limits(quantity.min, quantity.max, escape(values.customAmount))
         .replace("<input ", '<input data-pref name="customAmount" ')) : ""}
-      </div><div class="action-row">${check("pen", "触控笔模式")}${page === "fill" ? check("quick", "快速反馈") : ""}</div>
-      <p class="pending">${calc ? "N-back 关闭 · 行为待核验。" : practical ? "出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。"}</p>
-      </section><div class="config-actions glass"><div class="action-row">${btn("start", practical ? "开始答题" : "开始练习", "primary")}
+      </div><div class="practice-switches">${toggle("pen", "触控笔模式")}${page === "fill" ? toggle("quick", "快速反馈") : ""}</div>
+      ${ruleNote(calc ? "原端 N-back 行为待核验，网页练习默认关闭。" :
+        practical ? "原端出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。")}
+      </section></div><div class="config-actions glass"><div class="action-row">
+      ${resumable ? link("round", `继续练习 ${draft.entries.length}/${draft.config.amount}`, "primary") : ""}
+      ${btn("start", resumable ? "新开一组" : practical ? "开始答题" : "开始练习", resumable ? "secondary" : "primary")}
       ${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</div>`;
   }
 
@@ -141,7 +184,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
       </div><fieldset class="op-list"><legend>运算类型</legend>${(draft.kind === "power" ? [2, 3] : ["+", "−", "×", "÷"]).map(value =>
         `<label><input type="checkbox" name="operation" value="${value}" ${(draft.kind === "power" ? draft.powers : draft.operations).includes(value) ? "checked" : ""}>
         ${value === 2 ? "平方" : value === 3 ? "立方" : value}</label>`).join("")}</fieldset></form>
-      <p class="pending">参数边界及出题规则待原版核验。</p>${errorSlot}${formActions("custom-save")}`;
+      ${ruleNote("自定义参数边界及出题规则待原端核验。")}${errorSlot}${formActions("custom-save", "保存题型")}`;
     show("自定义运算", body, state);
     updateCustomFields();
   }
@@ -198,6 +241,24 @@ export function createMigration({ view, escape, time, material, notify, render, 
     };
   }
 
+  function beginRound(mode) {
+    const settings = config(mode);
+    initRound(mode, settings);
+    saveDraft(false);
+    if (currentPage === "round") redraw(true);
+    else location.hash = "round";
+  }
+
+  function startNew(mode) {
+    if (draft) {
+      show("新开一组练习？", `<p>当前还有未完成的${titles[draft.mode]}，已答 ${draft.entries.length} / ${draft.config.amount} 题。新开一组会替换这份进度。</p>
+        ${errorSlot}<div class="action-row">${btn("confirm-new", "新开一组", "primary", `data-value="${mode}"`)}${btn("close", "取消", "secondary", "autofocus")}</div>`);
+    } else {
+      try { beginRound(mode); }
+      catch (error) { message(error.message); }
+    }
+  }
+
   function elapsed() {
     return Math.round(round.active + (round.startTick === null ? 0 : performance.now() - round.startTick));
   }
@@ -241,7 +302,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
     return `<div class="numeric-row"><input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
       enterkeyhint="done" aria-label="${label}" aria-describedby="numeric-error" value="${escape(value)}" placeholder="输入答案" ${locked ? "readonly" : ""}>
       <div class="numeric-tools">${numberKey("left", "‹", locked)}${numberKey("right", "›", locked)}
-      ${btn("native", '<span class="system-keyboard-icon" aria-hidden="true">⌨︎</span><span class="system-keyboard-label">系统键盘</span>',
+      ${btn("native", '<span class="system-keyboard-icon" aria-hidden="true"></span><span class="system-keyboard-label">系统键盘</span>',
         "secondary system-keyboard", `aria-label="系统键盘" ${locked ? "disabled" : ""}`)}</div></div>`;
   }
 
@@ -263,10 +324,11 @@ export function createMigration({ view, escape, time, material, notify, render, 
     const numeric = question.input === "numeric";
     const compactFeedback = numeric && answered && !advancesAutomatically(question, choice);
     const nextLabel = review ? "返回错题本" : settings.questions.length === index + 1 ? "查看结果" : "下一题";
-    return `<div class="training migrated-training configured-round fit-training${numeric ? " thumb-training" : ""}"><header class="training-toolbar glass">
-      ${link(review ? "mistakes" : mode, "‹ 返回", "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
+    return `<div class="training migrated-training configured-round fit-training thumb-training"><header class="training-toolbar glass">
+      ${link(review ? "mistakes" : mode, `${icon("left")}${review ? "返回" : "暂停"}`, "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
       <span>${index + 1} / ${settings.questions.length}${practical ? ` · ${difficultyLabels[settings.difficulty]}` : ""}</span></div>
-      ${btn("tools", "工具", "tool-button focus-toggle", 'aria-haspopup="dialog"')}</header>
+      <div class="workspace-controls">${btn("ink", "草稿", "tool-button workspace-pen", `aria-pressed="${round.ink}"`)}
+      ${btn("tools", "工具", "tool-button focus-toggle", 'aria-haspopup="dialog"')}</div></header>
       ${review ? "" : `<progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${settings.questions.length}"></progress>`}
       <section class="surface drill fit-stage">
       <div class="round-reading" role="region" tabindex="0" aria-label="题目与材料">
@@ -282,14 +344,15 @@ export function createMigration({ view, escape, time, material, notify, render, 
         numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
         `<div class="answers">${question.options.map((value, ix) =>
         btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${escape(value)}</strong>`,
-          `answer ${answered && value === question.answer ? "correct" : answered && value === choice ? "incorrect" : ""}`,
-          `data-value="${ix}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
+        `answer ${answered && !practical && value === question.answer ? "correct" :
+          answered && value === choice ? practical ? "selected" : "incorrect" : ""}`,
+          `data-value="${ix}" aria-pressed="${value === choice}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
       ${numeric ? answerError : errorSlot}
       ${compactFeedback ? `<div class="action-row compact-continue">${review ? link("mistakes", nextLabel, "primary thumb-submit") :
         btn("next", nextLabel, "primary thumb-submit")}</div>` :
         numeric ? keypad(round.digits, answered ? "next" : "numeric-submit", answered ? nextLabel : "确定", answered) : ""}
       ${!numeric && answered && !practical ? `<div class="action-row">${review ? link("mistakes", nextLabel) : btn("next", nextLabel, "primary")}</div>` : ""}
-      <p class="keyboard-tip">${numeric ? "输入答案后按 Enter 确定，再按 Enter 继续。" : `按 1–${question.options.length} 或 ${question.options.length === 2 ? "A / B" : "A–D"} 选择答案。`}</p>
+      ${practical && answered ? `<div class="action-row compact-continue">${btn("next", index + 1 === settings.questions.length ? "提交答案" : "下一题", "primary")}</div>` : ""}
       </div></section></div>`;
   }
 
@@ -324,6 +387,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
     round.entries.push(entry);
     round.choice = value;
     round.answeredAt = performance.now();
+    saveDraft(false);
     redraw();
     const explanation = view.querySelector(".round-reading .feedback");
     if (explanation) {
@@ -356,6 +420,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
     round.display = undefined;
     round.active = 0;
     round.startTick = document.hidden ? null : performance.now();
+    saveDraft(false);
     redraw(!sameNumericLayout);
     if (coming.input === "numeric" && matchMedia("(pointer: fine)").matches) elementInput()?.focus({ preventScroll: true });
     else if (sameNumericLayout) view.querySelector("h1")?.focus({ preventScroll: true });
@@ -367,7 +432,10 @@ export function createMigration({ view, escape, time, material, notify, render, 
       return;
     }
     if (round.mode === "practical") {
-      show("点击确定提交答案", `<p>已作答 ${round.entries.length} / ${round.config.questions.length} 题。</p>${errorSlot}${formActions("finish")}`);
+      const modal = show("点击确定提交答案", `<p>已作答 ${round.entries.length} / ${round.config.questions.length} 题。</p>${errorSlot}${formActions("finish")}`);
+      modal.addEventListener("close", () => {
+        if (currentPage === "round" && !round?.saved) view.querySelector('.answer-dock [data-m="next"]')?.focus({ preventScroll: true });
+      });
     } else {
       const stats = summarize(round.entries);
       show("练习结果", `<dl class="summary-list"><div><dt>正确题数</dt><dd>${stats.correct}</dd></div>
@@ -377,14 +445,14 @@ export function createMigration({ view, escape, time, material, notify, render, 
   }
 
   async function finish(back = false) {
-    if (round.saving) return;
+    if (!round || round.saving || round.saved) return;
     round.saving = true;
     try {
       await storeAttempts(round.entries);
       await changed();
       round.saved = true;
-      resultId = round.id;
-      location.hash = back ? round.mode : "result";
+      clearDraft(round.id);
+      location.replace(back ? `#${round.mode}` : `#result/${encodeURIComponent(round.id)}`);
     } catch {
       message("无法保存练习结果，请检查浏览器的存储权限。");
     } finally {
@@ -394,27 +462,35 @@ export function createMigration({ view, escape, time, material, notify, render, 
 
   function reviewCard({ question, selected, elapsed: duration, run }) {
     const correct = isCorrect(question, selected);
-    return `<article class="surface review-card"><div class="question-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
-      <span>${time(duration)}</span></div>${material(question.data)}<h3>${escape(question.prompt)}</h3>
+    return `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
+      <span class="status-tag ${correct ? "right-text" : "wrong-text"}">${correct ? "回答正确" : "回答错误"}</span></div>
+      <h2>${escape(question.prompt)}</h2>${material(question.data)}
       ${question.options ? `<ol class="review-options">${question.options.map((value, index) =>
         `<li class="${value === question.answer ? "right-text" : value === selected ? "wrong-text" : ""}">${question.options.length === 2 ? index + 1 : letters[index]}. ${escape(value)}</li>`).join("")}</ol>` : ""}
-      <p class="${correct ? "right-text" : "wrong-text"}"><strong>${correct ? "回答正确" : "回答错误"}</strong></p>
-      <p>你的${question.options ? "选择" : "答案"}：${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${escape(selected)} · 正确${question.options ? "选项" : "答案"}：${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${escape(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</p>
-      <p class="muted">${escape(question.explanation)}</p>
+      <dl class="review-answers"><div><dt>你的${question.options ? "选择" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${escape(selected)}</dd></div>
+        <div><dt>正确${question.options ? "选项" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${escape(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</dd></div>
+        <div><dt>单题用时</dt><dd>${time(duration)}</dd></div></dl>
+      <p class="muted review-explanation">${escape(question.explanation)}</p>
       ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
   }
 
   function resultPage(key, immediate) {
-    const found = practiceRuns(attempts()).find(item => item.id === (immediate ? resultId : key));
+    const found = practiceRuns(attempts()).find(item => item.id === (key ?? (immediate && round?.saved ? round.id : null)));
     if (!found) return top("未找到练习记录", "记录可能已清除，或仍在读取。");
+    if (resultFilter.id !== found.id) resultFilter = { id: found.id, wrongOnly: false };
     const stats = summarize(found.entries);
+    const errors = stats.total - stats.correct;
+    const visible = resultFilter.wrongOnly ? found.entries.filter(entry => !isCorrect(entry.question, entry.selected)) : found.entries;
     return `${top(immediate ? "本次练习结果" : "练习详情", `${escape(found.label)} · ${escape(found.settings)}`, immediate ? found.mode : `history/${found.mode}`)}
       <section class="surface config-panel"><dl class="summary-list"><div><dt>共</dt><dd>${found.amount} 题</dd></div>
       <div><dt>答对</dt><dd>${stats.correct} 题</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div></dl>
       ${stats.total < found.amount ? `<p class="muted">已作答 ${stats.total} 题，未作答 ${found.amount - stats.total} 题。</p>` : ""}</section>
-      <section class="review-list" aria-label="逐题复盘">${found.entries.map(reviewCard).join("")}</section>
-      <div class="action-row">${immediate && round?.saved ? btn("repeat-result", "重来", "primary") : ""}
-      ${link(immediate ? found.mode : `history/${found.mode}`, "返回")}</div>`;
+      <div class="segmented" role="group" aria-label="筛选复盘题目">${btn("filter-result", `全部 ${stats.total}`, "", `data-value="all" aria-pressed="${!resultFilter.wrongOnly}"`)}
+      ${btn("filter-result", `错题 ${errors}`, "", `data-value="wrong" aria-pressed="${resultFilter.wrongOnly}"`)}</div>
+      <section class="review-list" aria-label="逐题复盘">${visible.length ? visible.map(reviewCard).join("") :
+        emptyState("check", "本组没有错题", "", btn("filter-result", "查看全部题目", "secondary", 'data-value="all"'))}</section>
+      <div class="config-actions glass"><div class="action-row">${immediate && Object.hasOwn(pref, found.mode) ? btn("repeat-result", "再练一组", "primary", `data-value="${found.mode}"`) : ""}
+      ${link(immediate ? found.mode : `history/${found.mode}`, "返回")}</div>${errorSlot}</div>`;
   }
 
   function history(mode) {
@@ -435,20 +511,24 @@ export function createMigration({ view, escape, time, material, notify, render, 
       <section class="surface config-panel history-summary">${mode === "practical" ?
         `<dl class="summary-list"><div><dt>累计题数</dt><dd>${overallStats.total}</dd></div>
           <div><dt>答对</dt><dd>${overallStats.correct}</dd></div><div><dt>平均每题</dt><dd>${time(overallStats.average)}</dd></div></dl>
-          <div class="history-chart"><div class="pie ${filteredStats.total ? "" : "pie-empty"}" aria-hidden="true"
+          ${all.length ? `<div class="history-chart"><div class="pie ${filteredStats.total ? "" : "pie-empty"}" aria-hidden="true"
             style="--accuracy:${(filteredStats.accuracy ?? 0) * 100}%"></div>
-            <p class="muted">筛选正确率 <strong>${accuracy}</strong><br>正确 ${filteredStats.correct} · 错误 ${filteredStats.total - filteredStats.correct}</p></div>` :
+            <p class="muted">筛选正确率 <strong>${accuracy}</strong><br>正确 ${filteredStats.correct} · 错误 ${filteredStats.total - filteredStats.correct}</p></div>` : ""}` :
         `<p>总正确率 <strong>${accuracy}</strong></p>`}
       </section><section aria-label="分组记录" class="review-list">${visible.length ? visible.map(run => {
         const summary = summarize(run.entries);
-        return `<article class="surface history-row"><div><h2>${escape(run.label)}</h2><p>${alphabetic.format(new Date(run.started))} ·
-          答对 ${summary.correct} / ${run.amount} 题 · ${time(summary.elapsed)}${mode === "practical" ? ` · ${escape(run.settings)}` : ""}</p></div>
-          ${link(`detail/${encodeURIComponent(run.id)}`, "详情")}</article>`;
-      }).join("") : '<div class="surface empty"><p>暂无数据</p></div>'}</section>
-      <div class="action-row">${btn("prev-history", "上一页", "secondary", page <= 1 ? "disabled" : "")}
-        <span>第 ${page} / ${pages} 页 · 共 ${matching.length} 条</span>${btn("next-history", "下一页", "secondary", page >= pages ? "disabled" : "")}
-      ${btn("clear-history", "清除记录", "secondary", all.length ? "" : "disabled")}</div>
-      ${mode === "practical" ? '<p class="pending">累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。</p>' : ""}`;
+        const date = new Date(run.started);
+        return `<article class="surface history-row"><div><h2>${escape(run.label)}</h2>
+          <p><time datetime="${date.toISOString()}">${alphabetic.format(date)}</time>${mode === "practical" ? ` · ${escape(run.settings)}` : ""}</p>
+          <p><strong>答对 ${summary.correct} / ${run.amount} 题</strong> · ${time(summary.elapsed)}</p></div>
+          <a class="secondary history-detail" data-history-detail href="#detail/${encodeURIComponent(run.id)}">详情${icon("arrow")}</a></article>`;
+      }).join("") : emptyState("book", "暂无数据", state.label ? "所选题型还没有练习记录。" : "完成一组练习后，记录会显示在这里。",
+        state.label ? btn("reset-history-filter", "查看全部题型") : link(mode, "前往练习"))}</section>
+      ${all.length ? `<div class="history-footer">
+        ${pages > 1 ? `<nav class="history-pagination" aria-label="练习历史分页">${btn("prev-history", "上一页", "secondary", page <= 1 ? "disabled" : "")}
+        <span>第 ${page} / ${pages} 页</span>${btn("next-history", "下一页", "secondary", page >= pages ? "disabled" : "")}</nav>` : ""}
+        <span>共 ${matching.length} 条</span>${btn("clear-history", "清除记录", "quiet danger-action")}</div>` : ""}
+      ${mode === "practical" ? ruleNote("累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。") : ""}`;
   }
 
   function newTable() {
@@ -465,18 +545,15 @@ export function createMigration({ view, escape, time, material, notify, render, 
     const answered = questions.filter((_, index) => Object.hasOwn(table.answers, index));
     const score = answered.filter(question => isCorrect(question, table.answers[questions.indexOf(question)])).length;
     return `${top("综合（一表通算）", custom ? "填写两个现期量及各自增长率，计算派生字段。" :
-      "点击字段标签查看公式，点击答案打开数字键盘。允许误差 ±5%。", "fill")}
-      <section class="surface config-panel"><div class="segmented" role="group" aria-label="一表通模式">
+      "点字段看公式，答案允许误差 ±5%。", "fill")}
+      <section class="surface config-panel one-table-settings"><div class="segmented" role="group" aria-label="一表通模式">
       ${btn("table-mode", "随机", "", `data-value="random" aria-pressed="${!custom}"`)}
       ${btn("table-mode", "自定义", "", `data-value="custom" aria-pressed="${custom}"`)}</div>
-      <div class="fields">${sourceLabels.map((label, index) => custom
+      <div class="fields table-sources">${sourceLabels.map((label, index) => custom
         ? field(label, `<input type="text" inputmode="decimal" maxlength="20" data-table-source="${index}" value="${escape(table.custom[index])}">`)
         : `<div class="field"><span>${label}</span><strong>${table.data[index]}${index >= 2 ? "%" : ""}</strong></div>`).join("")}</div>
-      <div class="action-row">${btn("table-reset", custom ? "清空数据" : "刷新数据")}
-        ${btn("table-submit", custom ? "填写数据后提交" : "提交答案", "primary",
-          table.confirmed && !custom ? "disabled" : "")}</div>${errorSlot}
-      ${!custom && table.confirmed ? `<p class="table-score" role="status">得分 ${score}/${answered.length}</p>` : ""}
-      <div class="table-wrap"><table class="one-table"><thead><tr><th scope="col">字段</th><th scope="col">${custom || table.confirmed ? "计算结果" : "你的答案"}</th>
+      </section>
+      <section class="surface config-panel one-table-data"><div class="table-wrap"><table class="one-table"><thead><tr><th scope="col">字段</th><th scope="col">${custom || table.confirmed ? "结果" : "你的答案"}</th>
       ${!custom && table.confirmed ? '<th scope="col">作答</th>' : ""}</tr></thead><tbody>
       ${questions.map((question, index) => {
         const selected = table.answers[index];
@@ -487,10 +564,14 @@ export function createMigration({ view, escape, time, material, notify, render, 
         return `<tr><th scope="row">${custom ? `${escape(question.prompt)}<small>${escape(question.formula)}</small>`
           : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td>${output}</td>
           ${!custom && table.confirmed ? `<td>${selected === undefined ? "未作答" :
-            `<span class="${isCorrect(question, selected) ? "right-text" : "wrong-text"}">你：${escape(selected)} <span class="sr-only">${isCorrect(question, selected) ? "正确" : "错误"}</span></span>`}</td>` : ""}</tr>`;
+            `<span class="${isCorrect(question, selected) ? "right-text" : "wrong-text"}"><span aria-hidden="true">${isCorrect(question, selected) ? "✓" : "×"}</span>
+            你：${escape(selected)} <span class="sr-only">${isCorrect(question, selected) ? "正确" : "错误"}</span></span>`}</td>` : ""}</tr>`;
       }).join("")}</tbody></table></div>
-      ${!custom && table.confirmed ? `<p class="table-score">得分 ${score}/${answered.length}</p>` : ""}
-      <p class="pending">网页说明：比重在此表指 A/B；无定义的计算显示「无法计算」。</p></section>`;
+      ${ruleNote("网页一表通的比重指 A/B。无定义的计算显示「无法计算」。")}</section>
+      <div class="config-actions glass"><div class="action-row">
+        ${!custom && table.confirmed ? `<p class="table-score" role="status">得分 ${score}/${answered.length}</p>` :
+          btn("table-submit", custom ? "填写数据后提交" : "提交答案", "primary")}
+        ${btn("table-reset", custom ? "清空数据" : "刷新数据")}</div>${errorSlot}</div>`;
   }
 
   async function submitTable() {
@@ -530,9 +611,10 @@ export function createMigration({ view, escape, time, material, notify, render, 
   function fieldDialog(index) {
     const question = oneTableQuestions(table.data)[index];
     if (!question?.computable || table.confirmed) return;
-    show(question.prompt, `${numericEditor("字段答案", table.answers[index] ?? "")}${answerError}
-      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() })
-      .classList.add("field-keyboard-drawer");
+    const modal = show(question.prompt, `${numericEditor("字段答案", table.answers[index] ?? "")}${answerError}
+      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() });
+    modal.classList.add("field-keyboard-drawer");
+    modal.querySelector(".numeric-answer").focus({ preventScroll: true });
   }
 
   function elementInput() {
@@ -542,8 +624,9 @@ export function createMigration({ view, escape, time, material, notify, render, 
   function pushKey(value) {
     const input = elementInput();
     if (!input || input.readOnly) return;
-    const from = input.selectionStart ?? input.value.length;
-    const to = input.selectionEnd ?? from;
+    const editing = document.activeElement === input;
+    const from = editing ? input.selectionStart ?? input.value.length : input.value.length;
+    const to = editing ? input.selectionEnd ?? from : from;
     if (value === "clear") input.value = "";
     else if (value === "sign") {
       if (input.value.startsWith("-")) {
@@ -560,7 +643,14 @@ export function createMigration({ view, escape, time, material, notify, render, 
     } else if (value === "backspace") input.setRangeText("", from === to ? Math.max(0, from - 1) : from, to, "end");
     else if (input.value.length - (to - from) < 20) input.setRangeText(value, from, to, "end");
     resetInputError(input);
+    if (!view.querySelector("dialog[open]")) queueCheckpoint();
     input.focus({ preventScroll: true });
+  }
+
+  function queueCheckpoint() {
+    if (currentPage !== "round" || !round || round.review) return;
+    clearTimeout(checkpointTimer);
+    checkpointTimer = setTimeout(saveDraft, 180);
   }
 
   function resetInputError(input) {
@@ -650,18 +740,22 @@ export function createMigration({ view, escape, time, material, notify, render, 
       view.querySelector("[data-history-filter]")?.focus();
       return;
     }
-    if (!input.matches("[data-pref]")) return;
+    if (!input.matches("[data-pref]") || input.type === "radio" && !input.checked) return;
     pref[currentPage][input.name] = input.type === "checkbox" ? input.checked : input.value;
     savePreferences();
     if (input.name === "amount" || input.name === "quick") {
+      const focus = input.type === "radio" ? '[name="amount"]:checked' : '[name="quick"]';
       redraw();
-      view.querySelector(`[name="${input.name}"]`)?.focus({ preventScroll: true });
+      view.querySelector(focus)?.focus({ preventScroll: true });
     }
   });
 
   view.addEventListener("input", event => {
     const input = event.target;
-    if (input.matches(".numeric-answer")) resetInputError(input);
+    if (input.matches(".numeric-answer")) {
+      resetInputError(input);
+      if (!input.closest("dialog")) queueCheckpoint();
+    }
     if (currentPage === "one-table" && input.matches("[data-table-source]")) table.custom[input.dataset.tableSource] = input.value;
   });
 
@@ -703,12 +797,22 @@ export function createMigration({ view, escape, time, material, notify, render, 
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!round || currentPage !== "round" || round.choice !== undefined) return;
+    if (!round || currentPage !== "round") return;
+    if (document.hidden) {
+      clearTimeout(advance);
+      saveDraft();
+    }
+    if (round.choice !== undefined) return;
     round.active = elapsed();
     round.startTick = document.hidden ? null : performance.now();
   });
+  window.addEventListener("pagehide", () => {
+    if (currentPage === "round") saveDraft();
+  });
 
   view.addEventListener("click", async event => {
+    const detail = event.target.closest("[data-history-detail]");
+    if (detail) historyDetail = detail.hash;
     const button = event.target.closest("button[data-m]");
     if (!button) return;
     const { m: action, value } = button.dataset;
@@ -743,12 +847,13 @@ export function createMigration({ view, escape, time, material, notify, render, 
         if (currentPage === "fill" && pref.fill.selected === "comprehensive") {
           newTable();
           location.hash = "one-table";
-        } else {
-          try {
-            initRound(currentPage, config(currentPage));
-            location.hash = "round";
-          } catch (error) { message(error.message); }
-        }
+        } else startNew(currentPage);
+        break;
+      case "confirm-new":
+        try {
+          beginRound(value);
+          close();
+        } catch (error) { message(error.message); }
         break;
       case "tools": roundTools(); break;
       case "restart":
@@ -756,9 +861,8 @@ export function createMigration({ view, escape, time, material, notify, render, 
         break;
       case "confirm-restart":
         try {
-          initRound(round.mode, config(round.mode));
+          beginRound(round.mode);
           close();
-          redraw(true);
         } catch (error) { message(error.message); }
         break;
       case "export-set": exportSet(); break;
@@ -788,8 +892,10 @@ export function createMigration({ view, escape, time, material, notify, render, 
         if (editor) round.display = editor.value;
         if (action === "focus") round.focus = !round.focus;
         else round.ink = !round.ink;
+        saveDraft(false);
         redraw();
-        view.querySelector('[data-m="tools"]')?.focus({ preventScroll: true });
+        const focusTarget = button.classList.contains("workspace-pen") ? ".workspace-pen" : '[data-m="tools"]';
+        view.querySelector(focusTarget)?.focus({ preventScroll: true });
         break;
       }
       case "ink-clear": {
@@ -804,19 +910,25 @@ export function createMigration({ view, escape, time, material, notify, render, 
         show(action === "formula" ? "查看公式" : `正确答案：${escape(question.answer)}`, `<p>${escape(text)}</p>${btn("close", "关闭")}`);
         break;
       }
-      case "repeat-result":
-        try {
-          initRound(round.mode, config(round.mode));
-          location.hash = "round";
-        } catch (error) { notify(error.message); }
+      case "repeat-result": startNew(value); break;
+      case "filter-result":
+        resultFilter.wrongOnly = value === "wrong";
+        redraw();
+        view.querySelector(`[data-m="filter-result"][data-value="${value}"]`)?.focus({ preventScroll: true });
         break;
       case "prev-history":
       case "next-history":
         histories[historyMode].page += action === "prev-history" ? -1 : 1;
         redraw(true);
         break;
+      case "reset-history-filter":
+        histories[historyMode] = { page: 1, label: "" };
+        redraw();
+        view.querySelector("[data-history-filter]")?.focus();
+        break;
       case "clear-history":
-        show("清除本模块练习记录？", `<p>该模块的分组练习及其错题、统计记录会一起移除。此操作无法撤销。</p>${errorSlot}${formActions("confirm-clear", "清除记录")}`);
+        show("清除本模块练习记录？", `<p>该模块的分组练习及其错题、统计记录会一起移除。此操作无法撤销。</p>${errorSlot}
+          <div class="action-row">${btn("close", "取消", "secondary", "autofocus")}${btn("confirm-clear", "清除记录", "danger-button")}</div>`);
         break;
       case "confirm-clear":
         button.disabled = true;
@@ -836,6 +948,7 @@ export function createMigration({ view, escape, time, material, notify, render, 
         newTable();
         table.mode = value;
         redraw();
+        view.querySelector('[data-m="table-mode"][aria-pressed="true"]')?.focus({ preventScroll: true });
         break;
       case "table-reset": {
         const mode = table.mode;
@@ -856,12 +969,14 @@ export function createMigration({ view, escape, time, material, notify, render, 
   });
 
   return {
+    reloadPreferences: () => Object.assign(pref, loadPreferences()),
     activeFocus: () => currentPage === "round" && Boolean(round?.focus),
+    pendingRound: () => draft ? { title: titles[draft.mode], answered: draft.entries.length, amount: draft.config.amount } : null,
     leave(nextPage) {
       if (currentPage !== "round" || nextPage === "round" || !round) return true;
       if (round.saving) return false;
-      if (!round.saved && !round.review && !window.confirm("确定退出当前练习？未提交的答案将清空。")) return false;
       clearTimeout(advance);
+      saveDraft();
       if (!round.saved) round = undefined;
       return true;
     },
@@ -872,7 +987,17 @@ export function createMigration({ view, escape, time, material, notify, render, 
     },
     render(page, key) {
       clearInterval(timer);
+      if (currentPage === "detail" && page === "history" && historyDetail) {
+        const previousDetail = historyDetail;
+        historyDetail = undefined;
+        requestAnimationFrame(() => {
+          if (currentPage === "history") {
+            [...view.querySelectorAll("[data-history-detail]")].find(row => row.hash === previousDetail)?.focus();
+          }
+        });
+      }
       currentPage = page;
+      if (page === "round") resumeDraft();
       if (page === "round" && round) timer = setInterval(() => {
         const element = view.querySelector(".run-timer");
         if (element) element.textContent = timerText();

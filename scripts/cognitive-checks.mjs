@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export async function checkCognition({ js, call, click, contents, exist, page, until, url }) {
+export async function checkCognition({ js, call, click, contents, exist, page, until, url, pressKey, box, fitsViewport, smallPhone }) {
   const mind = action => `[data-mind="${action}"]`;
   const reason = action => `[data-reason="${action}"]`;
   const tile = index => `${mind("tile")}[data-index="${index}"]`;
@@ -44,7 +44,17 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await click(reason("confirm"));
     await textMatch(".feedback", wanted ? /回答正确/ : /回答错误/, "验证提交反馈");
   }
-  await reasonAnswer(false);
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  const confirmBox = await box(reason("confirm"));
+  assert.equal(await fitsViewport(reason("confirm")), true);
+  const wrong = ((await levelOptions()) + 1) % 4;
+  await pressKey("ABCD"[wrong], `Key${"ABCD"[wrong]}`, 65 + wrong);
+  assert.equal(await js(`document.querySelector('${reason("choice")}[data-value="${wrong}"]').getAttribute("aria-pressed")`), "true");
+  await pressKey("Enter", "Enter", 13);
+  await textMatch(".feedback", /回答错误/, "用键盘选项并确认");
+  assert.deepEqual(await box(reason("next")), confirmBox);
+  assert.equal(await fitsViewport(reason("next")), true);
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   assert.equal(await js('document.querySelectorAll(".reason-answers .incorrect").length'), 1);
   assert.match(await contents(".reason-stats"), /0\/1/);
   await page("reasoning");
@@ -62,6 +72,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   }
   await textMatch("h1", /练习结果/, "完成数字推理十题");
   assert.equal(await js('document.querySelectorAll(".review-card").length'), 10);
+  await call("Page.reload", { ignoreCache: false });
+  await until(() => js('document.querySelectorAll(".review-card").length === 10'), "刷新后回看数字推理的十题明细");
   await page("history/reasoning");
   await exist(".history-row");
   await click(".history-row a");
@@ -74,7 +86,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await page("history/reasoning");
   await exist(".history-row");
   assert.equal(await js('document.querySelectorAll(".history-row").length'), 2);
-  console.log("通过 · 数字推理十类入口、空选、单选、多级数列跨入口累计、10 题复盘及统计重置保留历史");
+  console.log("通过 · 数字推理十类入口、跨入口累计、键盘选项与确认、小屏原位切换下一题、10 题复盘及统计重置");
 
   await page("thinking");
   await exist(".mind-links");

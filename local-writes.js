@@ -3,7 +3,10 @@ const pending = new Set();
 export function trackLocalWrite(write) {
   pending.add(write);
   const finished = () => pending.delete(write);
-  write.then(finished, finished);
+  write.then(() => {
+    finished();
+    globalThis.dispatchEvent?.(new Event("xingce:local-write"));
+  }, finished);
   return write;
 }
 

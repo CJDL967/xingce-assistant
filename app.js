@@ -5,9 +5,14 @@ import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
 import { generateQuestion, topics } from "./questions.js";
 import { dayKey, decodeBackup, readAttempts, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
+import { createCloudSync } from "./sync.js";
+import { syncProject } from "./sync-config.js";
 
 const view = document.querySelector("#view");
 const content = document.querySelector("#content");
+const appVersion = document.querySelector('meta[name="app-version"]').content;
+let updateMessage = "打开应用或回到前台时会自动检查。";
+let manualCheckRunning = false;
 document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" class="dialog analysis-drawer" aria-labelledby="analysis-drawer-title">
     <div class="drawer-handle" aria-hidden="true"></div>
     <div class="dialog-inner">
@@ -29,6 +34,12 @@ document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" clas
   </dialog>`);
 const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
+const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
+const answerLayouts = { right: "右手", left: "左手", stacked: "上下" };
+try {
+  const savedLayout = localStorage.getItem(answerHandKey);
+  if (Object.hasOwn(answerLayouts, savedLayout)) layout.dataset.answerHand = savedLayout;
+} catch { /* The right-hand layout is available without storage. */ }
 const toast = document.querySelector("#toast");
 const labels = ["A", "B", "C", "D"];
 const pages = ["home", "mistakes", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages];
@@ -36,7 +47,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numer
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 const number = new Intl.NumberFormat("zh-CN");
 const icon = name => `<span class="icon i-${name}" aria-hidden="true"></span>`;
-const primary = (label, classes = "") => `<span class="primary ${classes}">${label}${icon("arrow")}</span>`;
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
@@ -72,8 +82,65 @@ function route() {
 
 const trainLink = topic => `#train/${topic}`;
 
-function heading(title, detail) {
-  return `<header class="page-heading"><h1 tabindex="-1">${title}</h1><p>${detail}</p></header>`;
+function heading(title, detail, back) {
+  return `<header class="page-heading">${back ? `<a class="back-link" href="#${escape(back)}" aria-label="返回上级">${icon("left")}</a>` : ""}
+    <h1 tabindex="-1">${title}</h1>${detail ? `<p>${detail}</p>` : ""}</header>`;
+}
+
+function emptyState(glyph, title, detail, action = "") {
+  return `<div class="surface empty"><span class="empty-mark">${icon(glyph)}</span><h2>${title}</h2>
+    ${detail ? `<p>${detail}</p>` : ""}${action}</div>`;
+}
+
+function ruleNote(text) {
+  return `<details class="rule-note"><summary>规则与核验说明</summary><p>${text}</p></details>`;
+}
+
+function preferenceChoices(name, label, options, value, attribute) {
+  const items = Object.entries(options);
+  return `<fieldset class="preference-group"><legend>${escape(label)}</legend>
+    <div class="preference-options" style="--option-columns:${Math.min(3, items.length)}">${items.map(([key, caption]) => {
+      const [title, detail] = Array.isArray(caption) ? caption : [caption];
+      return `<label class="preference-option">
+        <input class="sr-only" type="radio" name="${escape(name)}" value="${escape(key)}" ${attribute} ${String(value) === key ? "checked" : ""}>
+        <span class="preference-caption">${escape(title)}${detail ? `<small>${escape(detail)}</small>` : ""}</span>
+      </label>`;
+    }).join("")}</div></fieldset>`;
+}
+
+function preferenceSwitch(name, label, value, attribute) {
+  return `<label class="preference-switch"><input class="sr-only" type="checkbox" role="switch"
+    name="${escape(name)}" ${attribute} ${value ? "checked" : ""}><span>${escape(label)}</span>
+    <span class="switch-track" aria-hidden="true"></span></label>`;
+}
+
+const dialogOpeners = new WeakMap();
+let dialogTrigger;
+view.addEventListener("click", event => {
+  const control = event.target.closest("button, a");
+  if (!control) return;
+  dialogTrigger = control;
+  setTimeout(() => { if (dialogTrigger === control) dialogTrigger = undefined; }, 0);
+}, true);
+
+function openModal(id, title, body) {
+  const previous = view.querySelector("dialog");
+  const opener = previous?.open ? dialogOpeners.get(previous) :
+    dialogTrigger?.isConnected ? dialogTrigger : document.activeElement;
+  previous?.remove();
+  view.insertAdjacentHTML("beforeend", `<dialog class="dialog" aria-labelledby="${id}"><div class="dialog-inner">
+    <header class="dialog-heading"><h2 id="${id}">${title}</h2><button class="drawer-close" type="button" data-close-modal aria-label="关闭">×</button></header>
+    ${body}</div></dialog>`);
+  const modal = view.querySelector("dialog");
+  dialogOpeners.set(modal, opener);
+  modal.querySelector("[data-close-modal]").onclick = () => modal.close();
+  modal.addEventListener("close", () => {
+    if (opener?.isConnected && opener !== document.body && !document.querySelector("dialog[open]")) {
+      opener.focus({ preventScroll: true });
+    }
+  });
+  modal.showModal();
+  return modal;
 }
 
 function metrics(items) {
@@ -88,10 +155,10 @@ function metrics(items) {
 }
 
 const homeModules = [
-  ["calc", "基础计算练习", "加减乘除、估算与自定义", "peach", "×"],
-  ["analysis", "资料分析专项", "填空题与实战题", "blue", icon("chart")],
-  ["thinking", "思维能力训练", "找数、记忆与注意力", "lime", icon("target")],
-  ["reasoning", "数字推理专项", "十类数列与图形规律", "violet", "123"],
+  ["calc", "基础计算", "四则运算与估算", "peach", "×"],
+  ["analysis", "资料分析", "填空与实战", "blue", icon("chart")],
+  ["thinking", "思维训练", "找数与记忆", "lime", icon("target")],
+  ["reasoning", "数字推理", "数列与图形", "violet", "123"],
 ];
 
 function moduleCard([key, name, detail, tone, symbol]) {
@@ -109,39 +176,47 @@ function home() {
   const latest = attempts.reduce((result, item) => !result || item.at > result.at ? item : result, null);
   const suggested = latest?.question.topic ?? "toFraction";
   const quick = ["toFraction", "toPercent"];
+  const pending = migration.pendingRound();
+  const suggestedRoute = { arithmetic: "#calc", analysis: "#practical", reasoning: "#reasoning" };
   return `
     <header class="dashboard-head">
       <h1 tabindex="-1">学习工作台</h1>
       <time>${icon("calendar")}${dateFormat.format(new Date())}</time>
     </header>
-    <div class="home-opening">
+    <div class="home-grid">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-inner">
-        <p class="hero-kicker">${icon("spark")} 今日练习</p>
-        <h2 id="hero-title">${practiced ? `今天已练 ${number.format(practiced)} 题` : "从一道题开始"}</h2>
-        <p class="hero-copy">${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}</p>
-        <a class="hero-action" href="${suggested === "arithmetic" ? "#calc" : suggested === "analysis" ? "#practical" : suggested === "reasoning" ? "#reasoning" : trainLink(suggested)}">
-          ${primary(practiced ? "继续训练" : "开始训练")}
+        <div>
+          <h2 id="hero-title">${pending ? "继续本组练习" : practiced ? `今天已练 ${number.format(practiced)} 题` : "今日练习"}</h2>
+          <p class="hero-copy">${pending ? `${pending.title} · ${pending.answered}/${pending.amount}` :
+            `${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}`}</p>
+        </div>
+        <a class="hero-action primary" href="${pending ? "#round" : suggestedRoute[suggested] ?? trainLink(suggested)}">
+          ${pending ? "继续作答" : latest ? "继续训练" : "开始训练"}${icon("arrow")}
         </a>
       </div>
     </section>
-    <section class="surface quick-panel" aria-labelledby="quick-title">
-      <h2 id="quick-title">百分数速练</h2>
+    <section class="quick-panel" aria-labelledby="quick-title">
+      <h2 id="quick-title">换算速练</h2>
       <div class="quick-links">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
         <span class="topic-mark ${topics[key].tone}" aria-hidden="true">${topics[key].mark}</span>
         <span class="quick-copy"><strong>${topics[key].name}</strong><small>${topics[key].detail}</small></span>${icon("arrow")}
       </a>`).join("")}</div>
     </section>
-    </div>
-    <section class="home-section" aria-labelledby="modules-title">
+    <section class="home-section home-modules" aria-labelledby="modules-title">
       <div class="section-heading"><h2 id="modules-title">专项训练</h2></div>
       <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
     </section>
-    <section class="home-section" aria-labelledby="overview-title">
+    <section class="surface home-section home-overview" aria-labelledby="overview-title">
       <div class="section-heading"><h2 id="overview-title">学习概览</h2><a class="text-link" href="#stats">查看统计 ${icon("arrow")}</a></div>
       ${metrics(attempts)}
-    </section>`;
+      <div class="overview-recent">
+        <h3>近七天答题量</h3>
+        ${activityChart(attempts, true)}
+      </div>
+    </section>
+    </div>`;
 }
 
 function mistakes() {
@@ -158,51 +233,99 @@ function mistakes() {
         <h2>${escape(attempt.question.prompt)}</h2>
         <p>上次错选 ${escape(attempt.selected)}<span class="inline-gap">正确答案 ${escape(attempt.question.answer)}</span></p></div>
         <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a></li>`).join("")}</ul>`
-      : `<div class="surface empty">${icon("book")}<h2>${mistakeFilter === "open" ? "暂无待复习错题" : "暂无已掌握错题"}</h2>
-        <p>${mistakeFilter === "open" ? "答错的题目会自动出现在这里。" : "重练答对后，错题会移到这里。"}</p></div>`}`;
+      : mistakeFilter === "open"
+        ? emptyState("book", "暂无待复习错题", "答错的题目会自动收录。", '<a class="secondary" href="#home">前往训练</a>')
+        : emptyState("check", "暂无已掌握错题", "重练答对后，题目会移到这里。",
+          openCount ? '<button class="secondary" type="button" data-filter="open">查看待复习</button>' : "")}`;
+}
+
+function activityChart(items, compact = false) {
+  const activity = weekActivity(items);
+  const max = Math.max(1, ...activity.map(item => item.count));
+  return `<ol class="activity">${activity.map(({ date, count }, index) => `<li ${index === 6 ? 'aria-current="date"' : ""}>
+    <span class="activity-count">${number.format(count)}<span class="sr-only"> 题</span></span>
+    <span class="activity-track" aria-hidden="true"><span style="--bar: ${count / max * 100}%"></span></span>
+    <span class="${compact && index > 0 && index < 6 ? "sr-only" : ""}">${index === 6 ? "今天" : shortDate.format(date)}</span></li>`).join("")}</ol>`;
 }
 
 function stats() {
-  const activity = weekActivity(attempts);
-  const max = Math.max(1, ...activity.map(item => item.count));
-  return `${heading("学习统计", "查看累计表现与最近七天的练习量。")}
+  return `${heading("学习统计")}
     ${metrics(attempts)}
+    <div class="stats-grid">
     <section class="surface stats-panel" aria-labelledby="activity-title">
-      <h2 id="activity-title">近七天答题量</h2>
-      <ol class="activity">${activity.map(({ date, count }, index) => `<li ${index === 6 ? 'aria-current="date"' : ""}>
-        <span class="activity-count">${number.format(count)}<span class="sr-only"> 题</span></span>
-        <span class="activity-track" aria-hidden="true"><span style="--bar: ${count / max * 100}%"></span></span>
-        <span>${index === 6 ? "今天" : shortDate.format(date)}</span></li>`).join("")}</ol>
+      <h2 id="activity-title" class="panel-title">${icon("calendar")}近七天答题量</h2>
+      ${activityChart(attempts)}
     </section>
     <section class="surface stats-panel" aria-labelledby="topic-stats-title">
-      <h2 id="topic-stats-title">专项表现</h2>
+      <h2 id="topic-stats-title" class="panel-title">${icon("chart")}专项表现</h2>
       <div class="table-wrap"><table><thead><tr><th scope="col">专项</th><th scope="col">答题</th><th scope="col">正确率</th><th scope="col">平均用时</th></tr></thead>
       <tbody>${Object.entries(topics).map(([key, topic]) => {
         const result = summarize(attempts.filter(item => item.question.topic === key));
         return `<tr><th scope="row">${topic.name}</th><td>${number.format(result.total)}</td>
           <td>${result.accuracy === null ? "—" : `${Math.round(result.accuracy * 100)}%`}</td><td>${time(result.average)}</td></tr>`;
       }).join("")}</tbody></table></div>
-    </section>`;
+    </section>
+    </div>`;
+}
+
+function cloudSettings() {
+  const { email, message, busy, lastSync } = cloudSync.status();
+  return `<section class="surface settings-panel cloud-panel" aria-labelledby="cloud-title">
+    <h2 id="cloud-title" class="panel-title">${icon("check")}多端同步</h2>
+    ${email ? `<p>已登录 ${escape(email)}</p><div class="settings-actions">
+      <button class="secondary" type="button" data-action="sync-now"${busy ? " disabled" : ""}>立即同步</button>
+      <button class="quiet" type="button" data-action="sync-logout">退出登录</button>
+    </div>` : `<p>登录后会合并本机和云端已完成的练习记录。离线练习会先保存在本机。</p>
+    <form class="sync-login" data-sync-form>
+      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
+      <button class="secondary" type="submit" name="send" formnovalidate${busy ? " disabled" : ""}>发送登录邮件</button>
+      <label class="field"><span>验证码或登录链接</span><input name="code" type="text" autocomplete="one-time-code" maxlength="2048" required></label>
+      <button class="primary" type="submit" name="verify"${busy ? " disabled" : ""}>登录并合并</button>
+    </form>`}
+    <p id="sync-status" role="status">${escape(lastSync && !busy ? `${message} 上次同步 ${shortDate.format(lastSync)} ${new Date(lastSync).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : message)}</p>
+  </section>`;
 }
 
 function settings() {
-  return `${heading("设置", "备份学习记录，或将应用安装到常用设备。")}
+  const hand = layout.dataset.answerHand ?? "right";
+  return `${heading("设置")}
+    <div class="settings-grid">
+    ${cloudSettings()}
+    <section class="surface settings-panel hand-settings" aria-labelledby="hand-title">
+      <h2 id="hand-title" class="panel-title">${icon("focus")}答题布局</h2>
+      <p>左右手模式会调整编辑键和宽屏答题区的位置。「上下」把题目放在上方，答题区靠近屏幕底部。</p>
+      <div class="settings-actions"><div class="segmented" role="group" aria-label="答题布局">
+        ${Object.entries(answerLayouts).map(([value, label]) => `<button type="button" data-action="answer-hand"
+          data-value="${value}" aria-pressed="${hand === value}">${label}</button>`).join("")}
+      </div></div>
+    </section>
+    <section class="surface settings-panel" aria-labelledby="version-title">
+      <div class="version-heading">
+        <h2 id="version-title" class="panel-title">${icon("settings")}版本与更新</h2>
+        <span class="version-chip"><span class="sr-only">当前版本 </span><strong id="app-version">${escape(appVersion)}</strong></span>
+      </div>
+      <p id="update-status" role="status">${escape(updateMessage)}</p>
+      <div class="settings-actions">
+        <button class="secondary" type="button" data-action="check-update"${manualCheckRunning ? " disabled" : ""}>检查更新</button>
+      </div>
+    </section>
     <section class="surface settings-panel" aria-labelledby="backup-title">
-      <h2 id="backup-title">学习数据</h2>
-      <p>答题记录保存在当前浏览器。导出 JSON 可备份或迁移到其他设备，导入时会合并记录并跳过重复项。</p>
-      <div class="action-row">
+      <h2 id="backup-title" class="panel-title">${icon("book")}学习数据</h2>
+      <p>导出备份可迁移到其他设备。导入时会合并记录，跳过重复项。</p>
+      <p id="backup-result" role="status" class="backup-result"></p>
+      <div class="settings-actions">
         <button class="secondary" type="button" data-action="export">导出备份</button>
         <button class="secondary" type="button" data-action="import">导入备份</button>
         <input id="import-file" type="file" accept=".json,application/json" hidden>
       </div>
-      <p id="backup-result" role="status" class="backup-result"></p>
     </section>
     <section class="surface settings-panel" aria-labelledby="install-title">
-      <h2 id="install-title">安装与离线使用</h2>
-      <p><strong>iPhone / iPad</strong>　在 Safari 的共享菜单中选择「添加到主屏幕」。如显示「作为网页 App 打开」，请开启。</p>
-      <p><strong>Mac</strong>　在 Safari 的「文件」菜单中选择「添加到程序坞」。</p>
-      <p>显示「离线可用」后，可断网继续训练。外观随系统深色或浅色设置切换。</p>
-    </section>`;
+      <h2 id="install-title" class="panel-title">${icon("grid")}安装与离线使用</h2>
+      <dl class="install-steps"><div><dt>iPhone / iPad</dt><dd>Safari 的共享菜单 → 添加到主屏幕。如显示「作为网页 App 打开」，请开启。</dd></div>
+        <div><dt>Mac</dt><dd>Safari 的「文件」菜单 → 添加到程序坞。</dd></div></dl>
+      <p class="offline-note">${icon("check")}<span>显示「离线可用」后，可以断网继续训练。</span></p>
+    </section>
+    </div>`;
 }
 
 function material(data) {
@@ -216,12 +339,28 @@ function material(data) {
       ${values.map(value => `<td>${number.format(value)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+function conversionNotation(value) {
+  const fraction = /^(\d+)\/(\d+)$/.exec(value);
+  if (fraction) {
+    const [, numerator, denominator] = fraction;
+    return `<span class="math-fraction">
+      <span class="sr-only">${denominator} 分之 ${numerator}</span>
+      <span class="fraction-top" aria-hidden="true">${numerator}</span>
+      <span class="fraction-bottom" aria-hidden="true">${denominator}</span>
+    </span>`;
+  }
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(value);
+  return percent ? `<span class="math-percent">${percent[1]}<span>%</span></span>` : escape(value);
+}
+
 function training() {
   const { question, choice, elapsed, missed, index, focus } = session;
   const answered = choice !== undefined;
   const hit = answered && choice === question.answer;
   const wordProblem = question.topic === "analysis";
-  return `<div class="training fit-training"><header class="training-toolbar glass">
+  const conversion = question.topic === "toFraction" || question.topic === "toPercent";
+  const nextLabel = missed ? "返回错题本" : "下一题";
+  return `<div class="training fit-training${conversion ? " thumb-training conversion-training" : ""}"><header class="training-toolbar glass">
       <a class="tool-button" href="#${missed ? "mistakes" : "home"}">${icon("left")}<span>退出训练</span></a>
       <div class="training-title"><strong>${topics[question.topic].name}</strong><span>${missed ? "错题重练" : `第 ${index} 题`}</span></div>
       <button class="tool-button focus-toggle" type="button" data-action="focus" aria-pressed="${focus}">
@@ -232,7 +371,8 @@ function training() {
       <div class="question-meta">
         <p>${escape(question.instruction)}</p><span class="question-timer">${icon("clock")}<span id="timer" aria-label="答题计时">${time(answered ? elapsed : activeElapsed())}</span></span>
       </div>
-      <h1 id="question-title" class="${wordProblem ? "word-problem" : "equation"}" tabindex="-1">${escape(question.prompt)}</h1>
+      <h1 id="question-title" class="${wordProblem ? "word-problem" : "equation"}" tabindex="-1">
+        ${conversion ? conversionNotation(question.prompt) : escape(question.prompt)}</h1>
       ${answered ? `<div class="feedback ${hit ? "success" : "failure"}">
         <div role="status"><strong>${hit ? "回答正确" : "回答错误"} · ${time(elapsed)}</strong>
         <p>${escape(question.explanation)}</p></div>
@@ -245,15 +385,14 @@ function training() {
           const state = answered && value === question.answer ? "correct" : answered && value === choice ? "incorrect" : "";
           const annotation = state === "correct" ? "正确答案" : state === "incorrect" ? "你的选择，回答错误" : "";
           return `<button class="answer ${state}" type="button" data-choice="${index}" ${answered ? "disabled" : ""}>
-            <span class="answer-key">${labels[index]}</span><strong>${escape(value)}</strong>
+            <span class="answer-key">${labels[index]}</span><strong>${conversion ? conversionNotation(value) : escape(value)}</strong>
             ${annotation ? `<span class="answer-indicator">${state === "correct" ? "✓" : "×"}<span class="sr-only">${annotation}</span></span>` : ""}
           </button>`;
         }).join("")}</div>
-      ${answered ? `<div class="action-row">
-        ${missed ? '<a class="secondary" href="#mistakes" id="next">返回错题本</a>'
-          : `<button class="primary" type="button" data-action="next" id="next">下一题 ${icon("arrow")}</button>`}
+      ${answered || conversion ? `<div class="action-row${conversion ? " conversion-continue" : ""}">
+        ${missed && answered ? `<a class="${conversion ? "primary" : "secondary"}" href="#mistakes" id="next">${nextLabel}</a>`
+          : `<button class="primary" type="button" data-action="next" id="next" ${answered ? "" : "disabled"}>${nextLabel} ${icon("arrow")}</button>`}
       </div>` : ""}
-      <p class="keyboard-tip">按 <kbd>1</kbd>–<kbd>4</kbd> 选择答案，按 <kbd>Enter</kbd> 进入下一题。</p>
       </div>
     </section>
   </div>`;
@@ -303,11 +442,11 @@ function render(moveFocus = false) {
   }
   const views = { home, mistakes, stats, settings };
   const mindHtml = mind.render(current.page, current.key);
-  const reasoningHtml = reasoning.render(current.page);
+  const reasoningHtml = reasoning.render(current.page, current.key);
   const html = mindHtml || reasoningHtml || (migrationPage ? migration.render(current.page, current.key) :
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
   layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || current.page === "round" && migration.activeFocus() ||
-    current.page === "reasoning-run"));
+    current.page === "reasoning-run" || current.page === "mind-run"));
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
   if (moveFocus) {
     window.scrollTo(0, 0);
@@ -341,14 +480,14 @@ async function refreshAttempts(update = true) {
   }
   initialized = true;
   const { page } = route();
-  if (update && !session && ["home", "mistakes", "stats", "history", "detail", "review", "train"].includes(page) &&
+  if (update && !session && ["home", "mistakes", "stats", "history", "detail", "result", "reasoning-result", "review", "train"].includes(page) &&
       (first || previousCount !== attempts.length || previousStorage !== storageAvailable)) render();
 }
 
 const channel = "BroadcastChannel" in window ? new BroadcastChannel(`xingce:${new URL("./", location.href).pathname}`) : null;
 channel?.addEventListener("message", () => refreshAttempts());
 const trainingContext = {
-  view, escape, time, material, notify, render,
+  view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   attempts: () => attempts,
   async changed() {
     await refreshAttempts(false);
@@ -358,6 +497,21 @@ const trainingContext = {
 const migration = createMigration(trainingContext);
 const reasoning = createReasoning(trainingContext);
 const mind = createMind(trainingContext);
+let syncEmail;
+const cloudSync = createCloudSync(syncProject, state => {
+  const emailChanged = syncEmail !== state.email;
+  syncEmail = state.email;
+  const status = view.querySelector("#sync-status");
+  if (!status) return;
+  if (emailChanged) { render(); return; }
+  status.textContent = state.lastSync && !state.busy ? `${state.message} 上次同步 ${new Date(state.lastSync).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : state.message;
+  for (const button of view.querySelectorAll('.sync-login button, [data-action="sync-now"]')) button.disabled = state.busy;
+}, async () => {
+  migration.reloadPreferences();
+  reasoning.reloadPreferences();
+  await Promise.all([refreshAttempts(), mind.refresh()]);
+  channel?.postMessage("changed");
+});
 
 
 async function answer(index) {
@@ -412,7 +566,7 @@ view.addEventListener("click", event => {
   if (button.dataset.filter) {
     mistakeFilter = button.dataset.filter;
     render();
-    view.querySelector(`[data-filter="${mistakeFilter}"]`)?.focus();
+    view.querySelector(`.segmented [data-filter="${mistakeFilter}"]`)?.focus({ preventScroll: true });
   }
   switch (button.dataset.action) {
     case "focus":
@@ -421,10 +575,38 @@ view.addEventListener("click", event => {
       view.querySelector(".focus-toggle")?.focus();
       break;
     case "next": next(); break;
+    case "answer-hand": {
+      const hand = button.dataset.value;
+      if (!Object.hasOwn(answerLayouts, hand)) break;
+      layout.dataset.answerHand = hand;
+      try { localStorage.setItem(answerHandKey, hand); }
+      catch { /* The layout remains active in this tab. */ }
+      for (const option of view.querySelectorAll('[data-action="answer-hand"]')) {
+        option.setAttribute("aria-pressed", option === button ? "true" : "false");
+      }
+      break;
+    }
     case "export": exportBackup(); break;
     case "import": view.querySelector("#import-file").click(); break;
+    case "sync-now": cloudSync.syncNow(); break;
+    case "sync-logout": cloudSync.signOut(); break;
     case "analysis-drawer": analysisDrawer.showModal(); break;
   }
+});
+
+view.addEventListener("submit", event => {
+  const form = event.target.closest("[data-sync-form]");
+  if (!form) return;
+  event.preventDefault();
+  const { email, code } = form.elements;
+  if (!email.reportValidity()) return;
+  if (event.submitter?.name === "send") cloudSync.sendCode(email.value.trim());
+  else if (code.reportValidity()) cloudSync.verifyCode(email.value.trim(), code.value.trim());
+});
+
+document.querySelector(".skip").addEventListener("click", event => {
+  event.preventDefault();
+  content.focus();
 });
 
 analysisDrawer.addEventListener("click", event => {
@@ -474,6 +656,9 @@ view.addEventListener("change", async event => {
   else notify(result);
 });
 
+if (new URLSearchParams(location.search).has("code") && location.hash !== "#settings") {
+  history.replaceState(history.state, "", `${location.pathname}${location.search}#settings`);
+}
 let renderedHash = location.hash;
 window.addEventListener("hashchange", () => {
   if (analysisDrawer.open) analysisDrawer.close();
@@ -494,10 +679,12 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refreshAttempts();
 });
 document.addEventListener("keydown", event => {
-  if (!session || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-  if (/^[1-4]$/.test(event.key) && session.choice === undefined) {
+  if (!session || event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+      event.target.closest("dialog, input, textarea, select, [contenteditable]")) return;
+  const index = /^[1-4]$/.test(event.key) ? Number(event.key) - 1 : labels.indexOf(event.key.toUpperCase());
+  if (index >= 0 && session.choice === undefined) {
     event.preventDefault();
-    answer(Number(event.key) - 1);
+    answer(index);
   } else if (event.key === "Enter" && session.choice !== undefined &&
       !event.target.closest("button, a, input, select, textarea")) {
     event.preventDefault();
@@ -505,16 +692,28 @@ document.addEventListener("keydown", event => {
   }
 });
 
+function showUpdateStatus(message = updateMessage) {
+  updateMessage = message;
+  const status = document.querySelector("#update-status");
+  if (status && status.textContent !== message) status.textContent = message;
+  const button = view.querySelector('[data-action="check-update"]');
+  if (button) button.disabled = manualCheckRunning;
+}
+
 async function enableOffline() {
   const status = document.querySelector("#offline-status");
+  let checkManually = () => showUpdateStatus("更新服务正在启动，请稍后再试。");
+  view.addEventListener("click", event => {
+    if (event.target.closest('[data-action="check-update"]')) checkManually();
+  });
   if (!("serviceWorker" in navigator)) {
     status.textContent = "离线使用需要 HTTPS";
+    checkManually = () => showUpdateStatus("当前环境无法检查更新，请通过 HTTPS 打开应用。");
     return;
   }
   try {
     const workers = navigator.serviceWorker;
     const notice = document.querySelector("#update-notice");
-    const pageVersion = document.querySelector('meta[name="app-version"]').content;
     const attemptedUpdateKey = `xingce:auto-update:${new URL("./", location.href).pathname}`;
     const idleHome = () => !document.hidden && route().page === "home" && !document.querySelector("dialog[open]");
     let availableVersion;
@@ -529,7 +728,7 @@ async function enableOffline() {
         return;
       }
       if (automatic) {
-        const attempt = `${pageVersion}:${availableVersion}`;
+        const attempt = `${appVersion}:${availableVersion}`;
         try {
           if (sessionStorage.getItem(attemptedUpdateKey) === attempt) {
             applying = false;
@@ -546,26 +745,41 @@ async function enableOffline() {
       location.reload();
     }
 
-    const compareVersion = () => {
-      const controller = workers.controller;
-      if (!controller) return;
+    const readVersion = worker => new Promise(resolve => {
+      if (!worker) {
+        resolve(null);
+        return;
+      }
       const { port1, port2 } = new MessageChannel();
-      const timeout = setTimeout(() => port1.close(), 1500);
-      port1.onmessage = ({ data }) => {
+      function finish(version) {
         clearTimeout(timeout);
         port1.close();
-        if (controller !== workers.controller || typeof data !== "string") return;
-        if (data === pageVersion) {
-          availableVersion = undefined;
-          notice.hidden = true;
-          return;
-        }
-        availableVersion = data;
-        notice.querySelector("p").textContent = "新版已准备好，返回首页时会自动更新。";
+        resolve(version);
+      }
+      const timeout = setTimeout(() => finish(null), 1500);
+      port1.onmessage = ({ data }) => finish(typeof data === "string" ? data : null);
+      try {
+        worker.postMessage("APP_VERSION", [port2]);
+      } catch {
+        port2.close();
+        finish(null);
+      }
+    });
+    const compareVersion = async () => {
+      const controller = workers.controller;
+      const version = await readVersion(controller);
+      if (!version || controller !== workers.controller) return null;
+      if (version === appVersion) {
+        availableVersion = undefined;
+        notice.hidden = true;
+      } else {
+        availableVersion = version;
+        notice.querySelector("p").textContent = `新版 ${version} 已准备好，返回首页时会自动更新。`;
         notice.hidden = false;
+        showUpdateStatus(`新版 ${version} 已准备好，可点「刷新到新版」。`);
         applyUpdate(true);
-      };
-      controller.postMessage("APP_VERSION", [port2]);
+      }
+      return version;
     };
     workers.addEventListener("controllerchange", compareVersion);
     notice.querySelector("button").addEventListener("click", () => {
@@ -574,20 +788,65 @@ async function enableOffline() {
     });
     const registration = await workers.register("./sw.js", { updateViaCache: "none" });
     let lastCheck = 0;
-    let checking = false;
-    async function checkForUpdate(force = false) {
+    let checking;
+    function checkForUpdate(force = false) {
       const now = Date.now();
-      if (!navigator.onLine || checking || !force && now - lastCheck < 30000) return;
+      if (!navigator.onLine) return;
+      if (checking) return checking;
+      if (!force && now - lastCheck < 30000) return;
       lastCheck = now;
-      checking = true;
-      try {
-        await registration.update();
-      } catch {
-        // A temporary network failure leaves the current cached app usable.
-      } finally {
-        checking = false;
-      }
+      checking = registration.update().then(() => true, () => false).finally(() => {
+        checking = undefined;
+      });
+      return checking;
     }
+    checkManually = async () => {
+      if (manualCheckRunning) return;
+      if (availableVersion) {
+        showUpdateStatus(`新版 ${availableVersion} 已准备好，可点「刷新到新版」。`);
+        return;
+      }
+      if (!navigator.onLine) {
+        showUpdateStatus("当前离线，联网后可检查更新。");
+        return;
+      }
+      manualCheckRunning = true;
+      showUpdateStatus("正在检查更新…");
+      const failed = "暂时无法检查更新，请稍后重试。";
+      try {
+        let candidate;
+        const captureCandidate = () => { candidate = registration.installing; };
+        registration.addEventListener("updatefound", captureCandidate);
+        let checked;
+        try {
+          checked = await checkForUpdate(true);
+        } finally {
+          registration.removeEventListener("updatefound", captureCandidate);
+        }
+        const version = await compareVersion();
+        if (availableVersion) return;
+        candidate = registration.installing ?? registration.waiting ?? candidate;
+        if (!checked || candidate?.state === "redundant") {
+          showUpdateStatus(failed);
+        } else if (candidate && candidate.state !== "activated") {
+          showUpdateStatus("正在准备新版，完成后会提示刷新。");
+          const reportFailure = () => {
+            if (candidate.state === "redundant" && !availableVersion) showUpdateStatus(failed);
+            if (["redundant", "activated"].includes(candidate.state)) {
+              candidate.removeEventListener("statechange", reportFailure);
+            }
+          };
+          candidate.addEventListener("statechange", reportFailure);
+        } else {
+          showUpdateStatus(version === appVersion ? `已是最新版本（${appVersion}）。` : failed);
+        }
+      } catch {
+        showUpdateStatus(failed);
+      } finally {
+        manualCheckRunning = false;
+        showUpdateStatus();
+      }
+    };
     const foreground = () => {
       if (document.hidden) return;
       compareVersion();
@@ -608,9 +867,12 @@ async function enableOffline() {
     foreground();
   } catch {
     status.textContent = "离线功能暂不可用";
+    checkManually = () => showUpdateStatus("更新服务暂不可用，请重新打开应用后再试。");
   }
 }
 
 render();
 refreshAttempts();
 enableOffline();
+cloudSync.syncNow();
+cloudSync.handleRedirect();
