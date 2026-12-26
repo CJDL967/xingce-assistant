@@ -268,20 +268,56 @@ function stats() {
     </div>`;
 }
 
+const megabytes = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+
+function cloudSpaceDetails(usage) {
+  if (usage === undefined) return "<p>联网同步后显示数据库用量。</p>";
+  if (usage === null) return "<p>暂时无法读取数据库用量，可点「立即同步」重试。</p>";
+  const mb = bytes => `${megabytes.format(bytes / 1_000_000)} MB`;
+  const remaining = Math.max(0, usage.limit - usage.used);
+  const time = new Date(usage.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return `<p><strong>约剩 ${mb(remaining)}</strong></p>
+    <progress aria-label="云端数据库已用空间" value="${Math.min(usage.used, usage.limit)}" max="${usage.limit}"></progress>
+    <p>已用 ${mb(usage.used)} / 免费额度 ${mb(usage.limit)} · ${escape(time)} 更新</p>`;
+}
+
 function cloudSettings() {
-  const { email, message, busy, lastSync } = cloudSync.status();
+  const { email, message, busy, lastSync, passwordMessage, databaseUsage } = cloudSync.status();
+  const disabled = busy ? " disabled" : "";
   return `<section class="surface settings-panel cloud-panel" aria-labelledby="cloud-title">
     <h2 id="cloud-title" class="panel-title">${icon("check")}多端同步</h2>
     ${email ? `<p>已登录 ${escape(email)}</p><div class="settings-actions">
-      <button class="secondary" type="button" data-action="sync-now"${busy ? " disabled" : ""}>立即同步</button>
+      <button class="secondary" type="button" data-action="sync-now"${disabled}>立即同步</button>
       <button class="quiet" type="button" data-action="sync-logout">退出登录</button>
-    </div>` : `<p>登录后会合并本机和云端已完成的练习记录。离线练习会先保存在本机。</p>
-    <form class="sync-login" data-sync-form>
-      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
-      <button class="secondary" type="submit" name="send" formnovalidate${busy ? " disabled" : ""}>发送登录邮件</button>
-      <label class="field"><span>验证码或登录链接</span><input name="code" type="text" autocomplete="one-time-code" maxlength="2048" required></label>
-      <button class="primary" type="submit" name="verify"${busy ? " disabled" : ""}>登录并合并</button>
-    </form>`}
+    </div>
+    <section class="cloud-space" aria-labelledby="cloud-space-title">
+      <h3 id="cloud-space-title">云端数据库空间</h3>
+      <div id="cloud-space-details">${cloudSpaceDetails(databaseUsage)}</div>
+    </section>
+    <details class="sync-details">
+      <summary>设置或更改密码</summary>
+      <form class="sync-login sync-password" data-sync-form="set-password">
+        <label class="field"><span>当前密码（首次设置可留空）</span><input name="currentPassword" type="password" autocomplete="current-password"></label>
+        <label class="field"><span>新密码（至少 8 位）</span><input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label class="field"><span>确认新密码</span><input name="confirmation" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button class="secondary" type="submit"${disabled}>保存密码</button>
+      </form>
+      <p id="password-status" role="status">${escape(passwordMessage)}</p>
+    </details>` : `<p>登录后会合并本机和云端已完成的练习记录。离线练习会先保存在本机。</p>
+    <form class="sync-login sync-password" data-sync-form="password">
+      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
+      <label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit"${disabled}>登录并合并</button>
+    </form>
+    <details class="sync-details" data-sync-email${new URLSearchParams(location.search).has("code") ? " open" : ""}>
+      <summary>使用邮件链接登录</summary>
+      <form class="sync-login" data-sync-form="email">
+        <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
+        <button class="secondary" type="submit" name="send" formnovalidate${disabled}>发送登录邮件</button>
+        <label class="field"><span>验证码或登录链接</span><input name="code" type="text" autocomplete="one-time-code" maxlength="2048" required></label>
+        <button class="secondary" type="submit" name="verify"${disabled}>登录并合并</button>
+      </form>
+    </details>`}
     <p id="sync-status" role="status">${escape(lastSync && !busy ? `${message} 上次同步 ${shortDate.format(lastSync)} ${new Date(lastSync).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : message)}</p>
   </section>`;
 }
@@ -505,6 +541,13 @@ const cloudSync = createCloudSync(syncProject, state => {
   if (!status) return;
   if (emailChanged) { render(); return; }
   status.textContent = state.lastSync && !state.busy ? `${state.message} 上次同步 ${new Date(state.lastSync).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : state.message;
+  const passwordStatus = view.querySelector("#password-status");
+  if (passwordStatus && passwordStatus.textContent !== state.passwordMessage) passwordStatus.textContent = state.passwordMessage;
+  const space = view.querySelector("#cloud-space-details");
+  if (space) {
+    const details = cloudSpaceDetails(state.databaseUsage);
+    if (space.innerHTML !== details) space.innerHTML = details;
+  }
   for (const button of view.querySelectorAll('.sync-login button, [data-action="sync-now"]')) button.disabled = state.busy;
 }, async () => {
   migration.reloadPreferences();
@@ -594,10 +637,26 @@ view.addEventListener("click", event => {
   }
 });
 
-view.addEventListener("submit", event => {
+view.addEventListener("submit", async event => {
   const form = event.target.closest("[data-sync-form]");
   if (!form) return;
   event.preventDefault();
+  if (form.dataset.syncForm === "set-password") {
+    const { password, currentPassword, confirmation } = form.elements;
+    if (password.value !== confirmation.value) {
+      confirmation.setCustomValidity("两次输入的密码不一致。");
+      confirmation.reportValidity();
+      confirmation.setCustomValidity("");
+      return;
+    }
+    if (await cloudSync.setPassword(password.value, currentPassword.value)) form.reset();
+    return;
+  }
+  if (form.dataset.syncForm === "password") {
+    const { email, password } = form.elements;
+    await cloudSync.signInWithPassword(email.value.trim(), password.value);
+    return;
+  }
   const { email, code } = form.elements;
   if (!email.reportValidity()) return;
   if (event.submitter?.name === "send") cloudSync.sendCode(email.value.trim());

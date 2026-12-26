@@ -244,8 +244,31 @@ tbody tr:last-child > * { border-bottom: 0; }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; min-height: 54px; margin-top: auto; }
 .settings-actions .segmented { margin: 0; }
 .cloud-panel { grid-column: 1 / -1; }
+.cloud-space {
+  max-width: 480px;
+  margin-block: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--muted-surface);
+}
+.cloud-space h3 { font-size: .95rem; margin: 0 0 4px; }
+.cloud-space p { margin: 0; }
+.cloud-space progress { width: 100%; accent-color: var(--accent); }
+.cloud-space progress + p { font-size: .85rem; }
 .sync-login { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px 10px; max-width: 480px; }
 .sync-login button { padding-inline: 11px; }
+.sync-password { grid-template-columns: minmax(0, 1fr); }
+.sync-password button { justify-self: start; }
+.sync-details { margin-block: 8px; max-width: 480px; }
+.sync-details summary {
+  min-height: 44px;
+  padding-block: 10px;
+  color: var(--accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+.sync-details[open] summary { margin-bottom: 4px; }
+#password-status:empty { display: none; }
 .version-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 12px; }
 .version-chip { display: inline-flex; padding: 1px 8px; border-radius: 999px; background: var(--active); color: var(--accent); font-variant-numeric: tabular-nums; }
 .action-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
@@ -731,6 +754,7 @@ body:has(.reason-stats) .training-title { min-width: 5em; }
 .fit-training .round-progress { height: 3px; margin-top: 6px; }
 .fit-training .fit-stage { margin-top: 8px; }
 .fit-stage {
+  --choice-rows: minmax(0, 3fr) minmax(min-content, 2fr);
   display: grid; grid-template-rows: minmax(0, 1fr) auto; flex: 0 1 auto; min-height: 0;
   padding: 0;
 }
@@ -945,7 +969,6 @@ body:has(.reason-stats) .training-title { min-width: 5em; }
   opacity: 1; background: var(--muted-surface); color: var(--muted); border-color: var(--border);
 }
 @media (max-width: 619px) and (min-height: 480px) {
-  .conversion-training .round-reading > .equation { margin-block: clamp(6px, 6.5dvh, 46px) 0; }
   .conversion-training .answer-dock .answer { min-height: clamp(68px, 11dvh, 88px); }
   .conversion-training .conversion-continue .primary { min-height: 49px; }
 }
@@ -965,6 +988,23 @@ body:has(.reason-stats) .training-title { min-width: 5em; }
 }
 .layout[data-answer-hand="stacked"] .round-reading { grid-area: question; align-self: stretch; }
 .layout[data-answer-hand="stacked"] .answer-dock { grid-area: controls; }
+.layout[data-answer-hand="stacked"] .fit-stage:has(> .answer-dock .answers) {
+  grid-template-rows: var(--choice-rows);
+}
+.layout[data-answer-hand="stacked"] .answer-dock:has(.answers) {
+  display: flex; flex-direction: column; justify-content: end;
+}
+.layout[data-answer-hand="stacked"] .conversion-training .round-reading { display: flex; flex-direction: column; }
+.layout[data-answer-hand="stacked"] .conversion-training .round-reading > .equation {
+  margin-block: auto; padding-block: 8px;
+}
+@media (max-width: 619px) and (min-height: 480px), (min-width: 620px) and (max-width: 699px) and (min-height: 541px) {
+  .thumb-training .fit-stage:has(> .answer-dock .answers) { grid-template-rows: var(--choice-rows); }
+  .thumb-training .fit-stage:has(> .answer-dock .answers) .round-reading { align-self: stretch; }
+  .thumb-training .answer-dock:has(.answers) { display: flex; flex-direction: column; justify-content: end; }
+  .thumb-training .answer-dock .answers { flex: 1 1 auto; max-height: 210px; }
+  .conversion-training .round-reading > .equation { margin-block: auto; }
+}
 @media (min-width: 700px) and (max-width: 1199px), (min-width: 1200px) and (any-pointer: coarse) {
   .layout[data-answer-hand="stacked"]:not(.focus-mode) .fit-training {
     height: var(--training-height, calc(100dvh - 112px));

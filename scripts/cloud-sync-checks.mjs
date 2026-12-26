@@ -9,6 +9,8 @@ export function cloudFixture() {
   const records = new Map();
   const logins = new Map();
   let revision = 0;
+  let password;
+  let databaseUsage = { used_bytes: 52300000, limit_bytes: 500000000 };
   const session = { user: { email, id: "fixture-user" }, access_token: token,
     refresh_token: "fixture-refresh-token", expires_in: 3600 };
 
@@ -16,13 +18,14 @@ export function cloudFixture() {
     const reply = (status, value) => response.writeHead(status, { "Content-Type": "application/json" })
       .end(JSON.stringify(value));
     let body;
-    if (request.method === "POST") {
+    if (["POST", "PUT"].includes(request.method)) {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       body = JSON.parse(Buffer.concat(chunks));
     }
     if (url.pathname === "/auth/v1/otp") {
       assert.equal(body.email, email);
+      assert.equal(body.create_user, false);
       assert.equal(body.code_challenge_method, "s256");
       const redirect = new URL(url.searchParams.get("redirect_to"));
       logins.set(redirect.pathname, body.code_challenge);
@@ -33,12 +36,28 @@ export function cloudFixture() {
       assert.equal(challenge, logins.get(body.auth_code));
       return reply(200, session);
     }
+    if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
+      if (!password || body.email !== email || body.password !== password) {
+        return reply(400, { error_code: "invalid_credentials" });
+      }
+      return reply(200, session);
+    }
     if (url.pathname === "/auth/v1/verify") {
       assert.equal(body.email, email);
       assert.equal(body.token, "123456");
       return reply(200, session);
     }
     if (request.headers.authorization !== `Bearer ${token}`) return reply(401, {});
+    if (url.pathname === "/rest/v1/rpc/xingce_database_usage" && request.method === "GET") {
+      return reply(200, databaseUsage);
+    }
+    if (url.pathname === "/auth/v1/user" && request.method === "PUT") {
+      if (password && body.current_password !== password) {
+        return reply(400, { error_code: "current_password_required" });
+      }
+      password = body.password;
+      return reply(200, session.user);
+    }
     if (url.pathname === "/rest/v1/xingce_sync_records") {
       const cursor = Number(url.searchParams.get("revision").slice(3));
       return reply(200, [...records.values()].filter(row => row.revision > cursor)
@@ -59,7 +78,7 @@ export function cloudFixture() {
     reply(404, {});
   }
 
-  return { email, records, logins, serve };
+  return { email, records, logins, serve, hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; } };
 }
 
 export async function checkCloudSync({ js, call, click, contents, exist, until, url, fixture }) {
@@ -83,8 +102,20 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   })()`);
   const ids = () => js('import("./learning.js").then(async api => (await api.readAttempts()).map(entry => entry.id).sort())');
   const games = () => js('import("./activities.js").then(async api => (await api.readActivities()).map(entry => entry.id))');
-  const enter = (name, value) => js(`document.querySelector('input[name="${name}"]').value = ${JSON.stringify(value)}`);
+  const form = mode => `[data-sync-form="${mode}"]`;
+  const enter = (mode, name, value) =>
+    js(`document.querySelector('${form(mode)} input[name="${name}"]').value = ${JSON.stringify(value)}`);
   const status = snippet => until(async () => (await contents("#sync-status"))?.includes(snippet), snippet);
+  const network = offline => call("Network.emulateNetworkConditions",
+    { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  const passwordStatus = snippet => until(async () => (await contents("#password-status"))?.includes(snippet), snippet);
+  const password = "fixture-password-123!";
+  const nextPassword = "fixture-password-456!";
+  const loginPassword = async value => {
+    await enter("password", "email", fixture.email);
+    await enter("password", "password", value);
+    await click(`${form("password")} button`);
+  };
 
   await navigate(0);
   await seed("first", true);
@@ -92,29 +123,58 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await navigate(1);
   await seed("second");
   await navigate(0);
-  await enter("email", fixture.email);
+  await click("[data-sync-email] summary");
+  await enter("email", "email", fixture.email);
   await click('button[name="send"]');
   await status("已申请登录邮件");
   assert.ok(fixture.logins.has(cloudScopes[0]));
   await navigate(0, `?code=${encodeURIComponent(cloudScopes[0])}`);
   await status("已同步");
   assert.equal(await js("location.search"), "");
+  const space = snippet => until(async () => (await contents("#cloud-space-details"))?.includes(snippet), snippet);
+  await space("约剩 447.7 MB");
   assert.ok(fixture.records.has("attempt:first"));
+  const settingsBeforePassword = await js(`localStorage.getItem(${JSON.stringify(prefKey(0))})`);
+  await click(".sync-details summary");
+  await enter("set-password", "password", password);
+  await enter("set-password", "confirmation", "different-password");
+  await click(`${form("set-password")} button`);
+  assert.equal(fixture.hasPassword(), false);
+  await enter("set-password", "confirmation", password);
+  await click(`${form("set-password")} button`);
+  await passwordStatus("密码已保存");
+  assert.deepEqual(await ids(), ["first"]);
+  assert.deepEqual(await games(), ["grid"]);
+  assert.equal(await js(`localStorage.getItem(${JSON.stringify(prefKey(0))})`), settingsBeforePassword);
+  assert.equal(await js(`JSON.stringify(localStorage).includes(${JSON.stringify(password)})`), false);
+  assert.equal(await js(`document.querySelector('${form("set-password")} input[name="password"]').value`), "");
 
   await navigate(1);
-  await enter("email", fixture.email);
-  await enter("code", "123456");
-  await click('button[name="verify"]');
+  await network(true);
+  await loginPassword(password);
+  await status("当前离线，联网后可以登录");
+  await network(false);
+  await until(() => js("navigator.onLine"), "网络恢复");
+  await js(`window.restoreFixtureFetch = window.fetch;
+    window.fetch = (path, ...args) => path.includes("grant_type=password")
+      ? Promise.reject(new TypeError("Fixture connection failure"))
+      : window.restoreFixtureFetch(path, ...args)`);
+  await loginPassword(password);
+  await status("无法连接登录服务");
+  await js("window.fetch = window.restoreFixtureFetch; delete window.restoreFixtureFetch");
+  await loginPassword("wrong-password");
+  await status("邮箱或密码不正确");
+  assert.deepEqual(await ids(), ["second"]);
+  await loginPassword(password);
   await status("已同步");
   assert.deepEqual(await ids(), ["first", "second"]);
   assert.deepEqual(await games(), ["grid"]);
   assert.equal(await js(`JSON.parse(localStorage.getItem(${JSON.stringify(prefKey(1))})).calc.amount`), "15");
   assert.deepEqual([...fixture.records.keys()].sort(), ["activity:grid", "attempt:first", "attempt:second", "preference:calc.amount"]);
 
-  const network = offline => call("Network.emulateNetworkConditions",
-    { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await network(true);
   await status("联网后会补传");
+  await space("约剩 447.7 MB");
   await seed("offline");
   assert.deepEqual(await ids(), ["first", "offline", "second"]);
   assert.equal(fixture.records.has("attempt:offline"), false);
@@ -126,8 +186,10 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await until(async () => (await ids()).includes("offline"), "另一台设备拉取离线记录");
   const before = fixture.records.get("attempt:first").revision;
   await exist('button[data-action="sync-now"]:not([disabled])');
+  fixture.setDatabaseUsage({ used_bytes: 55000000, limit_bytes: 500000000 });
   await click('button[data-action="sync-now"]');
   await status("已同步");
+  await space("约剩 445 MB");
   assert.equal(fixture.records.get("attempt:first").revision, before);
   await js('import("./learning.js").then(api => api.clearPractice("calc"))');
   await until(() => fixture.records.get("attempt:first").body === null, "清除操作上传");
@@ -137,7 +199,29 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   assert.deepEqual(await ids(), ["offline", "second"]);
   await click('button[data-action="sync-logout"]');
   await status("本机学习数据仍可使用");
+  assert.equal(await js('Boolean(document.querySelector("#cloud-space-details"))'), false);
   assert.deepEqual(await ids(), ["offline", "second"]);
   assert.deepEqual(await games(), ["grid"]);
-  console.log("通过 · 两套浏览器本地存储合并，邮箱回跳及验证码，断网记录重连自动补传，去重、偏好、清除及退出保留");
+  await click("[data-sync-email] summary");
+  await enter("email", "email", fixture.email);
+  await enter("email", "code", "123456");
+  await click('button[name="verify"]');
+  await status("已同步");
+  await click(".sync-details summary");
+  await enter("set-password", "password", nextPassword);
+  await enter("set-password", "confirmation", nextPassword);
+  await click(`${form("set-password")} button`);
+  await passwordStatus("请填写当前密码");
+  await enter("set-password", "currentPassword", password);
+  await click(`${form("set-password")} button`);
+  await passwordStatus("密码已保存");
+  await click('button[data-action="sync-logout"]');
+  fixture.setDatabaseUsage(null);
+  await loginPassword(nextPassword);
+  await status("已同步");
+  await space("暂时无法读取数据库用量");
+  assert.deepEqual(await ids(), ["offline", "second"]);
+  assert.deepEqual(await games(), ["grid"]);
+  console.log("通过 · 邮件回跳和验证码备用入口、同一账号设置和修改密码、错误密码反馈、两端历史和偏好合并、去重及断网自动补传");
+  console.log("通过 · 云端容量计算、立即刷新、离线显示上次测量、退出隐藏和读取失败时照常同步");
 }

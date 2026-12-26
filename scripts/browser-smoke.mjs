@@ -106,13 +106,19 @@ try {
     socket.addEventListener("error", reject, { once: true });
   });
   const errors = [];
+  const expectedAuthErrors = new Set(cloud ? ["/auth/v1/token?grant_type=password", "/auth/v1/user"] : []);
   const responses = new Map();
   let id = 0;
   socket.addEventListener("message", ({ data }) => {
     const message = JSON.parse(data);
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
     if (message.method === "Log.entryAdded" && message.params.entry.level === "error") {
-      errors.push(message.params.entry.text);
+      const entry = message.params.entry;
+      const localOrigin = new URL(url).origin;
+      const expected = entry.source === "network" && entry.url?.startsWith(localOrigin + "/") &&
+        entry.text === "Failed to load resource: the server responded with a status of 400 (Bad Request)" &&
+        expectedAuthErrors.delete(entry.url.slice(localOrigin.length));
+      if (!expected) errors.push(entry.text);
     }
     if (message.method === "Page.javascriptDialogOpening") {
       call("Page.handleJavaScriptDialog", { accept: false }).catch(error => errors.push(error.message));
@@ -262,7 +268,9 @@ try {
   console.log("通过 · 桌面双栏，小屏首屏六个入口可点，首页、统计和设置放大文字无横向溢出");
 
   if (cloud) {
+    await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await checkCloudSync({ js, call, click, contents, exist, until, url, fixture: cloud });
+    assert.equal(expectedAuthErrors.size, 0);
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--cognition-only")) {
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -307,6 +315,17 @@ try {
 
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const splitPhone = { width: 390, height: 844, deviceScaleFactor: 1, mobile: true };
+  const checkChoiceSplit = async screen => {
+    const question = await box(".round-reading");
+    const controls = await box(".answer-dock");
+    const questionShare = question.height / (question.height + controls.height);
+    assert.ok(question.y + question.height <= controls.y + 1, "题目在选项上方");
+    assert.ok(Math.abs(questionShare - 0.6) < 0.025, `${screen.width}×${screen.height} 题目区占 ${questionShare}`);
+    const firstOption = await box("[data-choice]");
+    assert.ok(firstOption.y > screen.height * .53, "选项位于下半屏");
+    assert.equal(await fitsViewport("#next"), true);
+  };
   for (const topic of ["toFraction", "toPercent"]) {
     await page(`train/${topic}`);
     await exist(".conversion-training");
@@ -340,6 +359,9 @@ try {
     assert.deepEqual(await box("#next"), advance);
     await tap("#next");
     await until(async () => /第 2 题/.test(await contents(".training-title span") ?? ""), "百分数速练下一题");
+    await call("Emulation.setDeviceMetricsOverride", splitPhone);
+    await checkChoiceSplit(splitPhone);
+    await call("Emulation.setDeviceMetricsOverride", smallPhone);
   }
   await page("home");
   await call("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -426,6 +448,20 @@ try {
   await tap('.keypad [data-value="clear"]');
   assert.equal(await js('document.querySelector(".numeric-answer").value'), "");
   await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await page("train/toFraction");
+  await exist(".conversion-training");
+  for (const screen of [splitPhone, tabletPortrait, desktop]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    await checkChoiceSplit(screen);
+  }
+  for (const screen of [smallPhone, landscape]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    assert.equal(await fitsViewport('[data-choice="3"]'), true);
+    assert.equal(await fitsViewport("#next"), true);
+    const next = await box("#next");
+    assert.ok(next.height >= 44 && next.y + next.height > screen.height * .85);
+  }
+  console.log("通过 · 上下选择题在常规屏按 6:4 排布，小屏及横屏选项与下一题可在首屏点击");
   await page("settings");
   await click('[data-action="answer-hand"][data-value="right"]');
   await page("home");
