@@ -151,9 +151,31 @@ function arithmetic(variant, config, random) {
   const prompt = `${first} ${op} ${second < 0 ? `(${second})` : second}`;
   if (op === "÷") {
     const answer = roundedDivision(first, second);
-    return make(prompt, answer, "四舍五入，至多保留两位小数", `${prompt} 按题意取值为 ${answer}。`);
+    const whole = Math.trunc(first / second);
+    const remainder = first % second;
+    const steps = remainder ? `整数商为 ${whole}，余数为 ${remainder}。用余数除以 ${second} 求小数部分，四舍五入得 ${answer}。`
+      : `${second} × ${whole} = ${first}，所以商是 ${answer}。`;
+    return make(prompt, answer, "四舍五入，至多保留两位小数", second < 0 ? `${prompt} ≈ ${answer}。` : steps);
   }
-  return make(prompt, op === "+" ? first + second : op === "−" ? first - second : first * second);
+  if (second < 10 && (op !== "×" || first < 10) || second < 0) {
+    return make(prompt, op === "+" ? first + second : op === "−" ? first - second : first * second);
+  }
+  if (op === "×") {
+    const [value, factor] = second >= 10 ? [second, first] : [first, second];
+    const tens = Math.floor(value / 10) * 10;
+    const units = value % 10;
+    const answer = first * second;
+    return make(prompt, answer, undefined, units
+      ? `把 ${value} 拆成 ${tens} 和 ${units}，分别乘以 ${factor}，再相加：${tens * factor} + ${units * factor} = ${answer}。`
+      : `先算 ${factor} × ${value / 10} = ${answer / 10}，再乘 10 得 ${answer}。`);
+  }
+  const tens = Math.floor(second / 10) * 10;
+  const units = second % 10;
+  const intermediate = op === "+" ? first + tens : first - tens;
+  const answer = op === "+" ? intermediate + units : intermediate - units;
+  return make(prompt, answer, undefined, units
+    ? `先算 ${first} ${op} ${tens} = ${intermediate}，再算 ${intermediate} ${op} ${units} = ${answer}。`
+    : `${first} ${op} ${tens} = ${answer}。`);
 }
 
 function dataAnalysis(variant, random) {
@@ -250,8 +272,14 @@ function dataAnalysis(variant, random) {
           rows: values.map((value, index) => [String(firstYear + index), value]) },
       };
     }
-    case "compareFraction": return make(`甲为 ${rate}/${base / 100}，乙为 ${otherRate}/${otherBase / 100}。比较两分数。`,
-      pickLarger(rate * otherBase, otherRate * base), "比较两个交叉乘积。", compareInstruction);
+    case "compareFraction": {
+      const left = rate * (otherBase / 100);
+      const right = otherRate * (base / 100);
+      return make(`甲为 ${rate}/${base / 100}，乙为 ${otherRate}/${otherBase / 100}。比较两分数。`,
+        pickLarger(left, right),
+        `交叉相乘：${rate} × ${otherBase / 100} = ${left}，${otherRate} × ${base / 100} = ${right}。${left === right ? "两数相等" : left > right ? "甲较大" : "乙较大"}。`,
+        compareInstruction);
+    }
     case "mean": {
       const firstYear = int(2015, 2021);
       const values = Array.from({ length: int(3, 5) }, () => int(420, 1900));
@@ -273,7 +301,8 @@ function dataAnalysis(variant, random) {
       const s = int(25, 170);
       const answer = roundedDivision(a * (1000 + r), b * (1000 + s), 6);
       return { ...make(`${a}/${b} × ${(1000 + r) / 1000}/${(1000 + s) / 1000}`, answer,
-        `用现期比重乘以两个增长因子的比，约为 ${Number(answer).toFixed(3)}。`, "输入小数，允许误差 ±3%"), tolerance: 3 };
+        `基期比重 = 现期比重 × 总量增长因子 ÷ 部分增长因子 = ${a}/${b} × ${(1000 + r) / 1000} ÷ ${(1000 + s) / 1000}，约为 ${Number(answer).toFixed(3)}。`,
+        "输入小数，允许误差 ±3%"), tolerance: 3 };
     }
     default: {
       const low = int(1, 140);
@@ -294,6 +323,12 @@ function dataAnalysis(variant, random) {
 
 export const fillQuestionLimits = { min: 1, max: 100 };
 
+export function calculationQuestion(mode, key, config = defaultCustom, random = Math.random) {
+  const types = mode === "calc" ? presets : analysisTypes;
+  const question = mode === "calc" ? arithmetic(key, config, random) : dataAnalysis(key, random);
+  return { ...question, variant: types[key] };
+}
+
 export function makeSet(mode, keys, amount, config = defaultCustom, random = Math.random) {
   const generator = { calc: arithmetic, fill: dataAnalysis }[mode];
   const { min, max } = mode === "fill" ? fillQuestionLimits : { min: 5, max: 100 };
@@ -310,11 +345,7 @@ export function makeSet(mode, keys, amount, config = defaultCustom, random = Mat
     return fixedPool(keys[0], amount, random);
   }
   const { pick } = helpers(random);
-  const generate = () => {
-    const key = pick(keys);
-    const question = mode === "calc" ? generator(key, config, random) : generator(key, random);
-    return { ...question, variant: types[key] };
-  };
+  const generate = () => calculationQuestion(mode, pick(keys), config, random);
   return collectUnique(amount, generate);
 }
 

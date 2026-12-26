@@ -224,4 +224,27 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   assert.deepEqual(await games(), ["grid"]);
   console.log("通过 · 邮件回跳和验证码备用入口、同一账号设置和修改密码、错误密码反馈、两端历史和偏好合并、去重及断网自动补传");
   console.log("通过 · 云端容量计算、立即刷新、离线显示上次测量、退出隐藏和读取失败时照常同步");
+  await network(true);
+  await js('location.hash = "#mixed"');
+  await click("[data-plan-form] button[type=submit]");
+  await click('[data-plan-action="skip"]');
+  await click('[data-plan-action="select"]');
+  await click('[data-plan-action="finish"]');
+  await click('[data-plan-action="submit"]');
+  await exist(".plan-results");
+  const resultHash = await js("location.hash");
+  const mixedRows = () => [...fixture.records.values()].filter(row => row.body?.run?.mode === "mixed");
+  assert.equal(mixedRows().length, 0);
+  await js('location.hash = "#settings"');
+  await status("待同步 8 项");
+  await network(false);
+  await until(() => mixedRows().length === 8, "限时练习离线记录补传");
+  await status("待同步 0 项");
+  assert.equal(mixedRows().filter(row => row.body.omitted === "skipped").length, 1);
+  assert.equal(mixedRows().filter(row => row.body.omitted === "unanswered").length, 6);
+  await navigate(0);
+  await js(`location.hash = ${JSON.stringify(resultHash)}`);
+  await exist(".plan-results");
+  assert.equal(await js('document.querySelectorAll(".plan-review summary").length'), 8);
+  console.log("通过 · 限时综合练习离线提交、联网补传，另一端保留全部题目、跳过和未答状态");
 }

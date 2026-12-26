@@ -3,6 +3,8 @@ import { finishLocalWrites } from "./local-writes.js";
 import { createMind, mindPages } from "./mind.js";
 import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
+import { createTrainingPlan, planPages } from "./training-plan-ui.js";
+import { dailyRecommendation } from "./training-plan.js";
 import { formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
 import { dayKey, decodeBackup, readAttempts, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
@@ -37,6 +39,7 @@ const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
 const readingSizeKey = `xingce:reading-size:${new URL("./", import.meta.url).pathname}`;
+const removedMistakesKey = `xingce:removed-mistakes:${new URL("./", import.meta.url).pathname}`;
 const answerLayouts = { right: "右手", left: "左手", stacked: "上下" };
 const readingSizes = { standard: "标准", large: "较大", extra: "特大" };
 try {
@@ -47,7 +50,7 @@ try {
 } catch { /* Use the default display settings without storage. */ }
 const toast = document.querySelector("#toast");
 const labels = ["A", "B", "C", "D"];
-const pages = ["home", "mistakes", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages];
+const pages = ["home", "mistakes", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages, ...planPages];
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" });
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 const number = new Intl.NumberFormat("zh-CN");
@@ -177,12 +180,11 @@ function moduleCard([key, name, detail, tone, symbol]) {
 
 function home() {
   const today = dayKey(new Date());
-  const practiced = attempts.filter(item => dayKey(new Date(item.at)) === today).length;
-  const latest = attempts.reduce((result, item) => !result || item.at > result.at ? item : result, null);
-  const suggested = latest?.question.topic ?? "toFraction";
+  const practiced = attempts.filter(item => item.selected !== null && dayKey(new Date(item.at)) === today).length;
+  const { focus, finished } = dailyRecommendation(attempts);
   const quick = ["toFraction", "toPercent"];
   const pending = migration.pendingRound();
-  const suggestedRoute = { arithmetic: "#calc", analysis: "#practical", reasoning: "#reasoning" };
+  const resumePlan = trainingPlan.hasDraft();
   return `
     <header class="dashboard-head">
       <h1 tabindex="-1">学习工作台</h1>
@@ -196,10 +198,10 @@ function home() {
           <h2 id="hero-title">${pending ? "继续本组练习" : practiced ? `今天已练 ${number.format(practiced)} 题` : "今日练习"}</h2>
           ${pending ? `<div class="hero-status"><p class="hero-copy">${pending.title}</p><span class="hero-count" aria-hidden="true">${pending.answered}/${pending.amount}</span></div>
             <progress class="hero-progress" aria-label="本组已作答题数" value="${pending.answered}" max="${pending.amount}"></progress>` :
-            `<p class="hero-copy">${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}</p>`}
+            `<p class="hero-copy">${finished ? `今日完成 ${finished} 组 · ` : ""}优先练 ${escape(focus[0].name)}</p>`}
         </div>
-        <a class="hero-action primary" href="${pending ? "#round" : suggestedRoute[suggested] ?? trainLink(suggested)}">
-          ${pending ? "继续作答" : latest ? "继续训练" : "开始训练"}${icon("arrow")}
+        <a class="hero-action primary" href="${pending ? "#round" : resumePlan ? "#plan-run" : "#daily"}">
+          ${pending || resumePlan ? "继续作答" : "今日训练"}${icon("arrow")}
         </a>
       </div>
     </section>
@@ -211,7 +213,10 @@ function home() {
       </a>`).join("")}</div>
     </section>
     <section class="home-section home-modules" aria-labelledby="modules-title">
-      <div class="section-heading"><h2 id="modules-title">专项训练</h2></div>
+      <div class="section-heading"><h2 id="modules-title">专项训练</h2><div class="home-training-links">
+        ${pending || resumePlan ? '<a class="text-link" href="#daily">今日训练</a>' : ""}
+        <a class="text-link" href="#mixed">限时计算 ${icon("arrow")}</a>
+      </div></div>
       <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
     </section>
     <section class="surface home-section home-overview" aria-labelledby="overview-title">
@@ -225,8 +230,43 @@ function home() {
     </div>`;
 }
 
+function removedMistakes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(removedMistakesKey));
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+  } catch { /* The mistake list still works without browser storage. */ }
+  return {};
+}
+
+function removeMistake(id) {
+  const record = wrongQuestions(attempts, removedMistakes()).find(item => item.attempt.id === id);
+  if (!record) return;
+  const { question, at } = record.attempt;
+  const modal = openModal("remove-mistake-title", "删除这道错题？",
+    `<p>只从本机错题本移除，练习历史和统计会保留。以后再答错这道题，会重新收录。</p>
+    <div class="action-row">
+      <button class="secondary" type="button" data-close-mistake autofocus>取消</button>
+      <button class="danger-button" type="button" data-confirm-mistake>删除错题</button>
+    </div>`);
+  modal.querySelector("[data-close-mistake]").onclick = () => modal.close();
+  modal.querySelector("[data-confirm-mistake]").onclick = () => {
+    try {
+      const removed = removedMistakes();
+      const previous = Object.hasOwn(removed, question.key) && Number.isFinite(removed[question.key]) ? removed[question.key] : 0;
+      localStorage.setItem(removedMistakesKey, JSON.stringify({ ...removed, [question.key]: Math.max(previous, at) }));
+    } catch {
+      notify("删除未保存，请检查站点存储权限。");
+      return;
+    }
+    modal.close();
+    render();
+    view.querySelector('.segmented [aria-pressed="true"]')?.focus({ preventScroll: true });
+    notify("已从错题本移除。");
+  };
+}
+
 function mistakes() {
-  const records = wrongQuestions(attempts);
+  const records = wrongQuestions(attempts, removedMistakes());
   const matching = records.filter(item => item.resolved === (mistakeFilter === "resolved"));
   const openCount = records.filter(item => !item.resolved).length;
   return `${heading("错题本", "重练答错的题目，巩固容易出错的知识点。")}
@@ -238,7 +278,10 @@ function mistakes() {
       <li class="surface"><div><span class="record-label">${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次</span>
         <h2>${formatMathText(attempt.question.prompt, escape)}</h2>
         <p>上次错选 ${formatMathText(attempt.selected, escape)}<span class="inline-gap">正确答案 ${formatMathText(attempt.question.answer, escape)}</span></p></div>
-        <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a></li>`).join("")}</ul>`
+        <div class="record-actions">
+          <button class="quiet danger-action" type="button" data-action="remove-mistake" data-id="${escape(attempt.id)}">删除</button>
+          <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a>
+        </div></li>`).join("")}</ul>`
       : mistakeFilter === "open"
         ? emptyState("book", "暂无待复习错题", "答错的题目会自动收录。", '<a class="secondary" href="#home">前往训练</a>')
         : emptyState("check", "暂无已掌握错题", "重练答对后，题目会移到这里。",
@@ -272,6 +315,7 @@ function stats() {
           <td>${result.accuracy === null ? "—" : `${Math.round(result.accuracy * 100)}%`}</td><td>${time(result.average)}</td></tr>`;
       }).join("")}</tbody></table></div>
     </section>
+    ${trainingPlan.progress()}
     </div>`;
 }
 
@@ -288,8 +332,15 @@ function cloudSpaceDetails(usage) {
     <p>已用 ${mb(usage.used)} / 免费额度 ${mb(usage.limit)} · ${escape(time)} 更新</p>`;
 }
 
+function syncStatusCopy({ email, message, lastSync, pendingCount }) {
+  const timestamp = lastSync && new Date(lastSync).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return [message, email && timestamp && `上次同步 ${timestamp}`,
+    email && pendingCount !== undefined && `待同步 ${number.format(pendingCount)} 项`].filter(Boolean).join(" · ");
+}
+
 function cloudSettings() {
-  const { email, message, busy, lastSync, passwordMessage, databaseUsage } = cloudSync.status();
+  const state = cloudSync.status();
+  const { email, busy, passwordMessage, databaseUsage } = state;
   const disabled = busy ? " disabled" : "";
   return `<section class="surface settings-panel cloud-panel" aria-labelledby="cloud-title">
     <h2 id="cloud-title" class="panel-title">${icon("check")}多端同步</h2>
@@ -325,7 +376,7 @@ function cloudSettings() {
         <button class="secondary" type="submit" name="verify"${disabled}>登录并合并</button>
       </form>
     </details>`}
-    <p id="sync-status" role="status">${escape(lastSync && !busy ? `${message} 上次同步 ${shortDate.format(lastSync)} ${new Date(lastSync).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : message)}</p>
+    <p id="sync-status" role="status">${escape(syncStatusCopy(state))}</p>
   </section>`;
 }
 
@@ -471,6 +522,7 @@ function render(moveFocus = false) {
   const current = route();
   const migrationPage = migrationPages.includes(current.page);
   const cognitivePage = [...mindPages, ...reasoningPages].includes(current.page);
+  const planPage = planPages.includes(current.page);
   const trainingPage = current.page === "train" || current.page === "review";
   clearInterval(timer);
   if (trainingPage && initialized && (session?.key !== current.key || session?.missed !== (current.page === "review"))) {
@@ -487,7 +539,7 @@ function render(moveFocus = false) {
       return;
     }
   } else if (!trainingPage) session = undefined;
-  const activePage = current.page === "review" ? "mistakes" : migrationPage || trainingPage || cognitivePage ? "home" : current.page;
+  const activePage = current.page === "review" ? "mistakes" : migrationPage || trainingPage || cognitivePage || planPage ? "home" : current.page;
   for (const link of document.querySelectorAll(".nav a")) {
     if (link.hash === `#${activePage}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -495,10 +547,10 @@ function render(moveFocus = false) {
   const views = { home, mistakes, stats, settings };
   const mindHtml = mind.render(current.page, current.key);
   const reasoningHtml = reasoning.render(current.page, current.key);
-  const html = mindHtml || reasoningHtml || (migrationPage ? migration.render(current.page, current.key) :
+  const html = mindHtml || reasoningHtml || (planPage ? trainingPlan.render(current.page, current.key) : migrationPage ? migration.render(current.page, current.key) :
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
   layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || current.page === "round" && migration.activeFocus() ||
-    current.page === "reasoning-run" || current.page === "mind-run"));
+    current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
   if (moveFocus) {
     window.scrollTo(0, 0);
@@ -532,7 +584,7 @@ async function refreshAttempts(update = true) {
   }
   initialized = true;
   const { page } = route();
-  if (update && !session && ["home", "mistakes", "stats", "history", "detail", "result", "reasoning-result", "review", "train"].includes(page) &&
+  if (update && !session && ["home", "mistakes", "stats", "history", "detail", "result", "reasoning-result", "review", "train", "daily", "mixed", "plan-result"].includes(page) &&
       (first || previousCount !== attempts.length || previousStorage !== storageAvailable)) render();
 }
 
@@ -549,6 +601,7 @@ const trainingContext = {
 const migration = createMigration(trainingContext);
 const reasoning = createReasoning(trainingContext);
 const mind = createMind(trainingContext);
+const trainingPlan = createTrainingPlan(trainingContext);
 let syncEmail;
 const cloudSync = createCloudSync(syncProject, state => {
   const emailChanged = syncEmail !== state.email;
@@ -556,7 +609,7 @@ const cloudSync = createCloudSync(syncProject, state => {
   const status = view.querySelector("#sync-status");
   if (!status) return;
   if (emailChanged) { render(); return; }
-  status.textContent = state.lastSync && !state.busy ? `${state.message} 上次同步 ${new Date(state.lastSync).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : state.message;
+  status.textContent = syncStatusCopy(state);
   const passwordStatus = view.querySelector("#password-status");
   if (passwordStatus && passwordStatus.textContent !== state.passwordMessage) passwordStatus.textContent = state.passwordMessage;
   const space = view.querySelector("#cloud-space-details");
@@ -634,6 +687,7 @@ view.addEventListener("click", event => {
       view.querySelector(".focus-toggle")?.focus();
       break;
     case "next": next(); break;
+    case "remove-mistake": removeMistake(button.dataset.id); break;
     case "answer-hand":
     case "reading-size": {
       const hand = button.dataset.action === "answer-hand";
@@ -743,11 +797,15 @@ window.addEventListener("hashchange", () => {
     history.replaceState(history.state, "", renderedHash || "#home");
     return;
   }
+  trainingPlan.leave(route().page);
   renderedHash = location.hash;
   session = undefined;
   render(true);
 });
 window.addEventListener("focus", () => refreshAttempts());
+window.addEventListener("storage", event => {
+  if (event.key === removedMistakesKey && route().page === "mistakes" && !view.querySelector("dialog[open]")) render();
+});
 document.addEventListener("visibilitychange", () => {
   if (session && session.choice === undefined) {
     session.active = activeElapsed();
@@ -861,8 +919,8 @@ async function enableOffline() {
     workers.addEventListener("controllerchange", compareVersion);
     notice.querySelector("button").addEventListener("click", () => {
       const page = route().page;
-      const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run"].includes(page);
-      const prompt = page === "one-table" ? "一表通算的输入会保留在当前标签页。现在刷新？" : "刷新会结束当前练习。现在刷新？";
+      const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run", "plan-run"].includes(page);
+      const prompt = ["one-table", "plan-run"].includes(page) ? "练习输入会保留在当前标签页。现在刷新？" : "刷新会结束当前练习。现在刷新？";
       if (!practice || window.confirm(prompt)) applyUpdate(false);
     });
     const registration = await workers.register("./sw.js", { updateViaCache: "none" });

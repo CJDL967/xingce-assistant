@@ -6,6 +6,7 @@ import { topics } from "./questions.js";
 export const schemaVersion = 1;
 
 export function isCorrect(question, selected) {
+  if (selected === null) return false;
   if (question.tolerance === undefined) return selected === question.answer;
   function scaled(value) {
     const negative = value.startsWith("-");
@@ -20,17 +21,21 @@ export function isCorrect(question, selected) {
 }
 
 export function summarize(attempts) {
+  attempts = attempts.filter(item => item.selected !== null);
   const total = attempts.length;
   const correct = attempts.filter(item => isCorrect(item.question, item.selected)).length;
   const elapsed = attempts.reduce((sum, item) => sum + item.elapsed, 0);
   return { total, correct, accuracy: total ? correct / total : null, average: total ? elapsed / total : null, elapsed };
 }
 
-export function wrongQuestions(attempts) {
+export function wrongQuestions(attempts, removedThrough = {}) {
   const records = new Map();
   const sorted = [...attempts].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   for (const attempt of sorted) {
+    if (attempt.selected === null) continue;
     const { question } = attempt;
+    const cutoff = Object.hasOwn(removedThrough, question.key) ? removedThrough[question.key] : undefined;
+    if (Number.isFinite(cutoff) && attempt.at <= cutoff) continue;
     const record = records.get(question.key);
     if (!isCorrect(question, attempt.selected)) {
       records.set(question.key, { attempt, misses: (record?.misses ?? 0) + 1, resolved: false });
@@ -47,7 +52,8 @@ export function dayKey(date) {
 
 export function weekActivity(attempts, today = new Date()) {
   const counts = new Map();
-  for (const { at } of attempts) {
+  for (const { at, selected } of attempts) {
+    if (selected === null) continue;
     const key = dayKey(new Date(at));
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -58,19 +64,22 @@ export function weekActivity(attempts, today = new Date()) {
 }
 
 const isText = (value, max = 500) => typeof value === "string" && value.length > 0 && value.length <= max;
-const modes = ["calc", "fill", "practical", "reasoning"];
+const modes = ["calc", "fill", "practical", "reasoning", "daily", "mixed"];
 const safeNumber = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
 export function validAttempt(item) {
   const question = item?.question;
   if (!question || !Object.hasOwn(topics, question.topic) || !isText(question.key, 200) ||
       !isText(question.prompt) || !isText(question.instruction, 100) || !isText(question.explanation)) return false;
+  const omitted = item.selected === null;
+  if (omitted ? !["daily", "mixed"].includes(item.run?.mode) || !["skipped", "unanswered"].includes(item.omitted)
+    : item.omitted !== undefined) return false;
   if (question.input === "numeric") {
-    if (!isText(question.answer, 20) || !isText(item.selected, 20) ||
-        ![question.answer, item.selected].every(value => /^-?\d+(?:\.\d+)?$/.test(value))) return false;
+    const values = omitted ? [question.answer] : [question.answer, item.selected];
+    if (!values.every(value => isText(value, 20) && /^-?\d+(?:\.\d+)?$/.test(value))) return false;
   } else if (!Array.isArray(question.options) || ![2, 4].includes(question.options.length) ||
       !question.options.every(value => isText(value, 80)) || new Set(question.options).size !== question.options.length ||
-      !question.options.includes(question.answer) || !question.options.includes(item.selected)) return false;
+      !question.options.includes(question.answer) || !omitted && !question.options.includes(item.selected)) return false;
   if (question.tolerance !== undefined && (question.input !== "numeric" || ![1, 2, 3, 5].includes(question.tolerance))) return false;
   if (question.variant !== undefined && !isText(question.variant, 80)) return false;
   if (question.formula !== undefined && !isText(question.formula)) return false;
@@ -86,6 +95,9 @@ export function validAttempt(item) {
     if (!run || !isText(run.id, 100) || !modes.includes(run.mode) || !isText(run.label, 180) ||
         !safeNumber(run.amount, 1, 100) || !safeNumber(run.position, 1, run.amount) ||
         !safeNumber(run.started, 0, 8.64e15) || !isText(run.settings, 250)) return false;
+    if (["daily", "mixed"].includes(run.mode) &&
+        (!safeNumber(run.finished, run.started, 8.64e15) || typeof run.expired !== "boolean" ||
+        typeof run.marked !== "boolean")) return false;
   }
   return isText(item.id, 100) && safeNumber(item.at, 0, 8.64e15) &&
     safeNumber(item.elapsed, 0, Number.MAX_SAFE_INTEGER);

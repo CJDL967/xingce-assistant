@@ -22,8 +22,15 @@ function shuffle(items, random) {
   return copy;
 }
 
-function conversion(topic, random) {
-  const [numerator, denominator] = fractions[integer(0, fractions.length - 1, random)];
+const conversionPools = {
+  easy: fractions.filter(([, denominator]) => denominator <= 8),
+  normal: fractions.filter(([, denominator]) => denominator >= 5 && denominator <= 25),
+  hard: fractions.filter(([, denominator]) => denominator >= 16),
+};
+
+function conversion(topic, random, level) {
+  const pool = Object.hasOwn(conversionPools, level) ? conversionPools[level] : fractions;
+  const [numerator, denominator] = pool[integer(0, pool.length - 1, random)];
   const asFraction = ([top, bottom]) => `${top}/${bottom}`;
   const asPercent = ([top, bottom]) => {
     const hundredths = Math.round(top * 10000 / bottom);
@@ -149,12 +156,12 @@ function analysis(random) {
   }, baseline, 20, String, random);
 }
 
-export function generateQuestion(topic, random = Math.random) {
+export function generateQuestion(topic, random = Math.random, level) {
   switch (topic) {
     case "arithmetic": return arithmetic(random);
     case "analysis": return analysis(random);
     case "toFraction":
-    case "toPercent": return conversion(topic, random);
+    case "toPercent": return conversion(topic, random, level);
     default: throw new RangeError("未知训练类型");
   }
 }

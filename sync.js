@@ -30,6 +30,8 @@ export function createCloudSync(project, onStatus, onMerge) {
   let retry = 5000;
   let generation = 0;
   let lastSync = null;
+  let pendingCount;
+  let offlineScan = 0;
   let message = session ? "等待同步" : "";
   let authBusy = false;
   let passwordMessage = "";
@@ -45,7 +47,7 @@ export function createCloudSync(project, onStatus, onMerge) {
   }
 
   function status() {
-    return { email: session?.user.email, message, busy: running || authBusy, lastSync, passwordMessage, databaseUsage };
+    return { email: session?.user.email, message, busy: running || authBusy, lastSync, pendingCount, passwordMessage, databaseUsage };
   }
 
   function report(next = message) {
@@ -265,6 +267,7 @@ export function createCloudSync(project, onStatus, onMerge) {
     clearTimeout(timer);
     remember(null);
     lastSync = null;
+    pendingCount = undefined;
     passwordMessage = "";
     report("已退出同步，本机学习数据仍可使用。");
     if (previous && navigator.onLine) {
@@ -306,20 +309,54 @@ export function createCloudSync(project, onStatus, onMerge) {
     }
   }
 
+  function recordKey(row) {
+    return `${row.kind}:${row.id}${row.body === null ? ":deleted" : ""}`;
+  }
+
+  async function localChanges(known, preferences) {
+    const [attempts, activities, removed] = await Promise.all([readAttempts(), readActivities(), deletedAttempts()]);
+    const changes = [
+      ...attempts.map(body => ({ kind: "attempt", id: body.id, body })),
+      ...activities.map(body => ({ kind: "activity", id: body.id, body })),
+      ...removed.map(id => ({ kind: "attempt", id, body: null })),
+    ].filter(row => !known.has(recordKey(row)));
+    for (const row of localSyncPreferences()) {
+      const last = preferences.get(row.id);
+      if (last !== JSON.stringify(row.body)) changes.push({ ...row, seed: last === undefined });
+    }
+    return changes;
+  }
+
+  async function measureOffline() {
+    const ticket = ++offlineScan;
+    const expected = generation;
+    const accountKey = `progress:${origin}:${session.user.id}`;
+    try {
+      const saved = await syncState(accountKey);
+      const changes = await localChanges(new Set(saved?.known), new Map(saved?.preferences));
+      if (ticket === offlineScan && active(expected) && !navigator.onLine) {
+        pendingCount = changes.length;
+        report();
+      }
+    } catch {
+      if (ticket === offlineScan && active(expected) && !navigator.onLine) {
+        pendingCount = undefined;
+        report();
+      }
+    }
+  }
+
   async function syncRecords(expected) {
     const token = await accessToken(expected);
     if (!token || !active(expected)) return;
     const accountKey = `progress:${origin}:${session.user.id}`;
     const checkpoint = await syncState(accountKey);
-    let cursor = checkpoint?.cursor ?? 0;
+    // Older clients advanced past mixed rounds whose result format they did not recognize.
+    let cursor = checkpoint?.attemptFormat === 2 ? checkpoint.cursor : 0;
     const known = new Set(checkpoint?.known);
     const preferences = new Map(checkpoint?.preferences);
-    const saveProgress = () => saveSyncState(accountKey, { cursor, known: [...known], preferences: [...preferences] });
+    const saveProgress = () => saveSyncState(accountKey, { attemptFormat: 2, cursor, known: [...known], preferences: [...preferences] });
     let merged = false;
-
-    function recordKey(row) {
-      return `${row.kind}:${row.id}${row.body === null ? ":deleted" : ""}`;
-    }
 
     try {
       // Pull first so existing cloud history is merged before uploading this device's history.
@@ -356,16 +393,10 @@ export function createCloudSync(project, onStatus, onMerge) {
       } while (count === pageSize && active(expected));
 
       if (!active(expected)) return;
-      const [attempts, activities, removed] = await Promise.all([readAttempts(), readActivities(), deletedAttempts()]);
-      const changes = [
-        ...attempts.map(body => ({ kind: "attempt", id: body.id, body })),
-        ...activities.map(body => ({ kind: "activity", id: body.id, body })),
-        ...removed.map(id => ({ kind: "attempt", id, body: null })),
-      ].filter(row => !known.has(recordKey(row)));
-      for (const row of localSyncPreferences()) {
-        const last = preferences.get(row.id);
-        if (last !== JSON.stringify(row.body)) changes.push({ ...row, seed: last === undefined });
-      }
+      const changes = await localChanges(known, preferences);
+      if (!active(expected)) return;
+      pendingCount = changes.length;
+      report();
       for (let index = 0; index < changes.length; index += pageSize) {
         if (!active(expected)) return;
         const batch = changes.slice(index, index + pageSize);
@@ -376,6 +407,7 @@ export function createCloudSync(project, onStatus, onMerge) {
           else known.add(recordKey(row));
         }
         await saveProgress();
+        if (navigator.onLine && active(expected)) pendingCount = changes.length - index - batch.length;
       }
       lastSync = Date.now();
       report("学习记录已同步。");
@@ -434,6 +466,7 @@ export function createCloudSync(project, onStatus, onMerge) {
     clearTimeout(timer);
     if (!navigator.onLine) {
       report("离线练习已保存在本机，联网后会补传。");
+      measureOffline();
       return;
     }
     if (running) { again = true; return; }
@@ -453,6 +486,7 @@ export function createCloudSync(project, onStatus, onMerge) {
     if (previous === session?.user.id) return;
     generation++;
     lastSync = null;
+    pendingCount = undefined;
     passwordMessage = "";
     databaseUsage = undefined;
     usageRequestedAt = 0;

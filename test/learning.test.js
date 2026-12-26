@@ -134,6 +134,10 @@ test("统计、分组历史及错题掌握状态按真实判分更新", () => {
   ];
   assert.deepEqual(summarize(entries), { total: 2, correct: 1, accuracy: .5, average: 1500, elapsed: 3000 });
   assert.deepEqual(wrongQuestions(entries).map(item => [item.misses, item.resolved]), [[1, true]]);
+  const removed = { [question.key]: entries[0].at };
+  assert.deepEqual(wrongQuestions(entries, removed), []);
+  const laterMiss = { ...entries[0], id: "c", at: 4000 };
+  assert.deepEqual(wrongQuestions([...entries, laterMiss], removed), [{ attempt: laterMiss, misses: 1, resolved: false }]);
   assert.equal(practiceRuns(entries, "calc")[0].entries.length, 2);
   assert.equal(weekActivity(entries, new Date(3000)).at(-1).count, 2);
   assert.deepEqual(parseBackup(serializeBackup(entries)), entries);

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check app.js && node --check math-notation.js && node --check questions.js && node --check calculation.js && node --check migration.js && node --check learning.js && node --check reasoning.js && node --check reasoning-ui.js && node --check mind-model.js && node --check mind.js && node --check activities.js && node --check local-writes.js && node --check sync.js && node --check sync-state.js && node --check sync-preferences.js && node --check sync-config.js && node --check sw.js"
+    "check": "node --check app.js && node --check math-notation.js && node --check questions.js && node --check calculation.js && node --check migration.js && node --check learning.js && node --check reasoning.js && node --check reasoning-ui.js && node --check mind-model.js && node --check mind.js && node --check activities.js && node --check local-writes.js && node --check sync.js && node --check sync-state.js && node --check sync-preferences.js && node --check sync-config.js && node --check sw.js && node --check training-plan.js && node --check training-plan-ui.js"
   },
   "engines": { "node": ">=20" }
 }
