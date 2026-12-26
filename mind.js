@@ -1,4 +1,5 @@
 import { bestTimes, readActivities, storeActivities } from "./activities.js";
+import { formatFormula, formatMathText } from "./math-notation.js";
 import { combine, compareGuess, fraction, inkColors, memoryHit, mentalQuestion, mindGroups, mindNames, operations,
   puzzle24, rollingHit, rotationQuestion, schulteLevels, secretDigits, spotQuestion, stroopQuestion, sudoku, tiles,
   validGuess, writeFraction } from "./mind-model.js";
@@ -91,7 +92,10 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
   function nextQuiz(state) {
     state.feedback = undefined;
     state.question = ({ text: spotQuestion, flash: mentalQuestion, stroop: stroopQuestion, rotate: rotationQuestion })[state.game]();
-    if (state.game === "flash") state.flashAt = performance.now();
+    if (state.game === "flash") {
+      state.flashAt = performance.now();
+      state.flashAnswer = "";
+    }
   }
 
   function deal(state) {
@@ -213,19 +217,31 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
         <div class="action-row">${btn("sudoku-check", "检查答案", "primary")}</div>` : ""}`;
   }
 
+  function numberPad({ id, label, value, length, action, submit, locked = false }) {
+    const key = (value, label = value, name) => btn("number-key", label, "number-key",
+      `data-value="${value}" ${name ? `aria-label="${name}"` : ""} ${locked ? "disabled" : ""}`);
+    return `<div class="mind-number-pad"><label class="field"><span>${label}</span><input id="${id}" type="text"
+      inputmode="none" maxlength="${length}" autocomplete="off" value="${escape(value)}" ${locked ? "readonly" : ""}></label>
+      <div class="mind-number-keys" role="group" aria-label="数字键盘">
+        ${Array.from({ length: 9 }, (_, index) => key(index + 1)).join("")}
+        ${key("clear", "清空")}${key(0)}${key("backspace", "⌫", "退格")}
+        ${btn(action, submit, "primary mind-number-submit")}
+      </div></div>`;
+  }
+
   function guessView(state) {
-    return `${state.done ? "" : `<label class="field mind-guess"><span>四个不同数字</span><input id="guess-number" type="text"
-      inputmode="numeric" maxlength="4" autocomplete="off" value="${escape(state.guess)}"></label>
-      <div class="mind-keys">${Array.from({ length: 10 }, (_, index) => btn("guess-digit", index, "secondary", `data-value="${index}"`)).join("")}</div>
-      <div class="action-row">${btn("guess-check", "猜一次", "primary")}${btn("guess-clear", "清空")}
-      ${btn("restart", "重开一局")}${btn("guess-reveal", "任性看答案")}</div>`}
-      ${state.guesses.length ? `<ol class="guess-list" aria-label="已猜记录">${state.guesses.map(({ guess, a, b }) => `<li><strong>${guess}</strong><span>${a}A${b}B</span></li>`).join("")}</ol>` : ""}`;
+    const history = state.guesses.length ? `<ol class="guess-list" aria-label="已猜记录">${[...state.guesses].reverse().map(({ guess, a, b }) =>
+      `<li><strong>${guess}</strong><span>${a}A${b}B</span></li>`).join("")}</ol>` : "";
+    if (state.done) return history;
+    return `<div class="guess-history-space">${history}</div>
+      ${numberPad({ id: "guess-number", label: "四个不同数字", value: state.guess, length: 4, action: "guess-check", submit: "猜一次" })}
+      <div class="action-row mind-guess-tools">${btn("restart", "重开一局")}${btn("guess-reveal", "任性看答案")}</div>`;
   }
 
   function twentyFourView(state) {
     return `<ol class="mind-progress" aria-label="组内进度">${Array.from({ length: state.total }, (_, i) =>
       `<li class="${i < state.score ? "done" : ""}"><span class="sr-only">第 ${i + 1} 题${i < state.score ? "完成" : "未完成"}</span></li>`).join("")}</ol>
-      <div class="mind-cards">${state.cards.map((card, index) => card ? btn("card", writeFraction(card), `mind-cell ${state.selected === index ? "selected" : ""}`,
+      <div class="mind-cards">${state.cards.map((card, index) => card ? btn("card", formatMathText(writeFraction(card), escape), `mind-cell ${state.selected === index ? "selected" : ""}`,
         `data-index="${index}" aria-pressed="${state.selected === index}" ${state.locked || state.done ? "disabled" : ""}`) : '<span class="mind-card-empty" aria-hidden="true">—</span>').join("")}</div>
       ${!state.done ? `<div class="mind-keys">${operations.map(op => btn("operator", op, `secondary ${state.op === op ? "selected" : ""}`,
         `data-value="${op}" aria-pressed="${state.op === op}" ${state.locked || state.selected === undefined ? "disabled" : ""}`)).join("")}</div>
@@ -244,9 +260,11 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     if (state.game === "text") return `<div class="mind-grid spot-grid" style="--cells: 5">${q.cells.map((word, index) =>
       btn("quiz", word, `mind-cell ${state.feedback !== undefined && index === q.answer ? "mind-correct" : ""}`,
         `data-value="${index}" ${state.feedback !== undefined ? "disabled" : ""}`)).join("")}</div>`;
-    if (state.game === "flash") return `<label class="field mind-guess"><span>四个数字的总和</span><input id="mental-number"
-      type="text" maxlength="8" inputmode="numeric" ${state.feedback !== undefined ? "disabled" : ""}></label>
-      <div class="action-row">${btn("flash-submit", "确认答案", "primary", state.feedback !== undefined ? "disabled" : "")}</div>`;
+    if (state.game === "flash") {
+      const answered = state.feedback !== undefined;
+      return numberPad({ id: "mental-number", label: "四个数字的总和", value: state.flashAnswer, length: 8,
+        action: answered ? "quiz-next" : "flash-submit", submit: answered ? "继续" : "确认答案", locked: answered });
+    }
     if (state.game === "stroop") return `<p class="word-problem">文字的颜色与含义是否一致？</p>
       <p class="stroop-symbol ink-${q.answer}" aria-label="文字 ${inkColors[q.word]}">${inkColors[q.word]}</p>
       <div class="answers">${btn("quiz", "一致", "answer", `data-value="yes" ${state.feedback !== undefined ? "disabled" : ""}`)}
@@ -265,9 +283,9 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
       <div class="action-row">${btn("again", "再来一次", "primary")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>` : "";
     const status = s.feedback && !s.done ? `<p class="mind-feedback" role="status">${escape(s.feedback)}</p>` : "";
     const tools = s.done ? "" : `<div class="action-row">${["schulte", "rolling", "memory"].includes(game) ? btn("restart", "重新训练") : ""}
-      ${quizGames.includes(game) && s.feedback !== undefined && game !== "stroop" ? btn("quiz-next", "继续", "primary") : ""}
+      ${quizGames.includes(game) && s.feedback !== undefined && game !== "stroop" && game !== "flash" ? btn("quiz-next", "继续", "primary") : ""}
       ${game !== "guess" ? btn("end", "结束训练") : ""}</div>`;
-    return `<div class="training migrated-training mind-training"><header class="training-toolbar glass">
+    return `<div class="training migrated-training mind-training${game === "guess" || game === "flash" ? " mind-number-training" : ""}"><header class="training-toolbar glass">
       <a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>
       <div class="training-title"><h1 tabindex="-1">${mindNames[game]}</h1>${modeLabel(game, s.mode) ? `<span>${modeLabel(game, s.mode)}</span>` : ""}</div>
       ${btn("rules", "玩法", "tool-button focus-toggle", 'aria-haspopup="dialog"')}
@@ -316,6 +334,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     if (!validGuess(s.guess)) {
       s.feedback = "请输入四个互不重复的数字。";
       render();
+      view.querySelector("#guess-number")?.focus({ preventScroll: true });
       return;
     }
     const { a, b } = compareGuess(s.secret, s.guess);
@@ -327,7 +346,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     }
     s.feedback = `${a}A${b}B`;
     render();
-    view.querySelector("#guess-number")?.focus();
+    view.querySelector("#guess-number")?.focus({ preventScroll: true });
   }
 
   function useCard(index) {
@@ -414,10 +433,12 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
   }
 
   view.addEventListener("input", event => {
-    if (page === "mind-run" && event.target.id === "guess-number") {
+    if (page !== "mind-run") return;
+    if (event.target.id === "guess-number") {
       active.guess = event.target.value.replace(/\D/g, "").slice(0, 4);
-      event.target.value = active.guess;
+      if (event.target.value !== active.guess) event.target.value = active.guess;
     }
+    if (event.target.id === "mental-number") active.flashAnswer = event.target.value;
   });
 
   view.addEventListener("change", event => {
@@ -428,10 +449,29 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     }
   });
 
+  function numberKey(key) {
+    const input = view.querySelector(".mind-number-pad input:not([readonly])");
+    if (!input) return;
+    const editing = document.activeElement === input;
+    const from = editing ? input.selectionStart ?? input.value.length : input.value.length;
+    const to = editing ? input.selectionEnd ?? from : from;
+    if (key === "clear") input.value = "";
+    else if (key === "backspace") input.setRangeText("", from === to ? Math.max(0, from - 1) : from, to, "end");
+    else if (input.value.length - (to - from) < input.maxLength) input.setRangeText(key, from, to, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus({ preventScroll: true });
+  }
+
   document.addEventListener("keydown", event => {
-    if (page !== "mind-run" || !active || active.done || modal?.open || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (page !== "mind-run" || !active || active.done || view.querySelector("dialog[open]") || event.defaultPrevented ||
+        event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Enter" && event.target.id === "guess-number") { event.preventDefault(); guessCheck(); }
     if (event.key === "Enter" && event.target.id === "mental-number") { event.preventDefault(); view.querySelector('[data-mind="flash-submit"]')?.click(); }
+    if (view.querySelector(".mind-number-pad input:not([readonly])") &&
+        !event.target.closest("input, textarea, [contenteditable]") && /^\d$/.test(event.key)) {
+      event.preventDefault();
+      numberKey(event.key);
+    }
     if (active.game === "sudoku" && /^[1-4]$/.test(event.key)) view.querySelector(`[data-mind="sudoku-value"][data-value="${event.key}"]`)?.click();
   });
 
@@ -466,8 +506,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
         if (s.mistakes.length === 0 && s.board.every(Boolean)) { s.score = 1; finish(true); }
         else { s.feedback = s.mistakes.length ? "有格子需要修改。" : "还有空格。"; render(); }
         break;
-      case "guess-digit": if (s.guess.length < 4) { s.guess += value; render(); } break;
-      case "guess-clear": s.guess = ""; s.feedback = ""; render(); break;
+      case "number-key": numberKey(value); break;
       case "guess-check": guessCheck(); break;
       case "guess-reveal":
         show("显示答案并结束？", "<p>本局将按未猜中保存。</p>", btn("guess-give-up", "看答案", "primary") + btn("close", "取消"));
@@ -479,7 +518,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
       case "reset-cards":
         if (!s.locked) { resetCards(s); render(); }
         break;
-      case "hint": show("提示", `<p>${escape(s.puzzle.hint)} = 24</p>`, btn("close", "我知道了")); break;
+      case "hint": show("提示", `<p class="formula-content">${formatFormula(`${s.puzzle.hint} = 24`, escape)}</p>`, btn("close", "我知道了")); break;
       case "mode":
         show("选择模式", "<p>切换模式将开始新一组。</p>",
           btn("switch-mode", "正常模式", "secondary", 'data-mode="normal"') +

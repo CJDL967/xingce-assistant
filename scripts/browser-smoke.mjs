@@ -212,7 +212,31 @@ try {
   assert.equal(manifest.errors?.length, 0);
   const manifestData = JSON.parse(manifest.data);
   assert.equal(manifestData.start_url, "./");
-  assert.equal(manifestData.background_color, "#f6f6f0");
+  const themeTokens = () => js(`(() => {
+    const style = getComputedStyle(document.documentElement);
+    return Object.fromEntries(["bg", "surface", "muted-surface", "ink", "muted", "accent", "on-accent", "active"]
+      .map(role => [role, style.getPropertyValue("--" + role).trim()]));
+  })()`);
+  const luminance = hex => {
+    const digits = hex.slice(1);
+    const channels = digits.length === 3 ? [...digits].map(digit => digit.repeat(2)) : digits.match(/../g);
+    const [r, g, b] = channels.map(channel => {
+      const fraction = parseInt(channel, 16) / 255;
+      return fraction <= .04045 ? fraction / 12.92 : ((fraction + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  for (const scheme of ["light", "dark"]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    const tokens = await themeTokens();
+    const theme = await js(`document.querySelector('meta[media="(prefers-color-scheme: ${scheme})"]').content`);
+    assert.equal(tokens.bg, theme);
+    if (scheme === "light") assert.equal(manifestData.background_color, theme);
+    for (const [text, background] of [["ink", "bg"], ["ink", "surface"], ["muted", "muted-surface"], ["accent", "active"], ["on-accent", "accent"]]) {
+      const pair = [luminance(tokens[text]), luminance(tokens[background])];
+      assert.ok((Math.max(...pair) + .05) / (Math.min(...pair) + .05) >= 4.5, `${scheme}: ${text} / ${background}`);
+    }
+  }
   const iconSpecs = [...manifestData.icons, { src: "./assets/apple-touch-icon.png", sizes: "180x180" },
     { src: "./assets/icon-32.png", sizes: "32x32" }];
   const decodedSizes = await js(`Promise.all(${JSON.stringify(iconSpecs.map(item => item.src))}.map(async path => {
@@ -237,6 +261,8 @@ try {
     await writeFile(process.env.XINGCE_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
   assert.equal(await js('getComputedStyle(document.querySelector(".home-grid")).gridTemplateColumns.split(" ").length'), 2);
+  assert.match(await contents(".home-overview .activity-empty"), /暂无答题记录/);
+  assert.equal(await js('Boolean(document.querySelector(".home-overview .activity"))'), false);
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   const homeEntries = await js(`[...document.querySelectorAll(".quick-card, .topic-grid .topic")].map(entry => {
     const { left, width, top, height, bottom } = entry.getBoundingClientRect();
@@ -260,6 +286,17 @@ try {
       return gap;
     })()`);
     assert.ok(gap >= -1, `${hash} 放大文字后末尾内容至底栏间距为 ${gap}px`);
+  }
+  for (const [hash, reading, controls] of [
+    ["train/toFraction", ".round-reading", ".answer-dock"],
+    ["one-table", ".one-table-reading", ".one-table-entry"],
+  ]) {
+    await page(hash);
+    await exist(reading);
+    assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
+    const question = await box(reading);
+    const dock = await box(controls);
+    assert.ok(question.height >= 100 && question.y + question.height <= dock.y + 1, `${hash} 放大文字后题目有可读区域`);
   }
   await js('document.documentElement.style.removeProperty("font-size")');
   await page("home");
@@ -416,6 +453,8 @@ try {
   await call("Page.reload", { ignoreCache: false });
   await exist('.hand-settings [aria-pressed="true"][data-value="left"]');
   await page("home");
+  await exist(".hero-progress");
+  assert.deepEqual(await js('(() => { const bar = document.querySelector(".hero-progress"); return [bar.value, bar.max]; })()'), [0, 10]);
   await click('.hero-action[href="#round"]');
   await position("1 / 10");
   await call("Emulation.setDeviceMetricsOverride", tabletLandscape);
@@ -469,6 +508,14 @@ try {
   await position("1 / 10");
   await call("Emulation.setDeviceMetricsOverride", desktop);
   const pausedPrompt = await contents(".round-reading h1");
+  assert.equal(await js('document.querySelector(".numeric-answer").inputMode'), "none");
+  assert.equal(await js(`Boolean(${q('[data-m="native"]')})`), false);
+  for (const mode of ["decimal", "none"]) {
+    await click('[data-m="tools"]');
+    await click('dialog [data-m="native"]');
+    await until(() => js(`document.activeElement.matches(".numeric-answer") &&
+      document.activeElement.inputMode === ${JSON.stringify(mode)}`), "工具切换系统键盘并聚焦答案");
+  }
   await change(".numeric-answer", "17");
   await click('.training-toolbar a[href="#calc"]');
   await exist('.config-actions a[href="#round"]');
@@ -507,7 +554,8 @@ try {
   await click('[data-m="key"][data-value="clear"]');
   for (let index = 1; index <= 10; index++) {
     await position(`${index} / 10`);
-    const [a, op, b] = (await contents("h1")).split(" ");
+    const expression = await js('document.querySelector("h1 math").getAttribute("aria-label")');
+    const [a, op, b] = expression.split(" ");
     if (index === 2) {
       await call("Emulation.setDeviceMetricsOverride", shortPhone);
       await call("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -565,31 +613,138 @@ try {
   await click('[data-value="comprehensive"]');
   assert.equal(await js('document.querySelector("[name=amount]")'), null);
   await click('[data-m="start"]');
+  await exist(".one-table-guided");
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  assert.equal(await fitsViewport('[data-m="table-submit"]'), true);
+  assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
+  assert.equal(await js('document.querySelectorAll(".table-sources math msub").length'), 4);
+  await click('[data-m="table-overview"]');
   await exist(".one-table");
+  assert.equal(await js('document.querySelector(".one-table-data").scrollHeight > document.querySelector(".one-table-data").clientHeight'), true);
   await click('[data-m="table-formula"][data-value="0"]');
-  assert.match(await contents("dialog[open]"), /A 现期量 ÷/);
+  await exist("dialog[open] math mfrac");
+  assert.ok((await box("dialog mfrac > :first-child")).y < (await box("dialog mfrac > :last-child")).y);
+  assert.match(await js('document.querySelector("dialog math").getAttribute("aria-label")'), /A 现期量 ÷/);
   await click('[data-m="close"]');
   await click('[data-m="table-submit"]');
   assert.match(await contents(".table-score"), /0\/0/);
   await click('[data-m="table-reset"]');
   const source = await js('[...document.querySelectorAll(".fields strong")].map(el => parseFloat(el.textContent))');
-  for (const [index, answer] of [[0, (source[0] / (1 + source[2] / 100)).toFixed(2)], [1, "1"]]) {
-    await click(`[data-m="table-field"][data-value="${index}"]`);
-    await change("dialog .numeric-answer", answer);
-    await click('[data-m="field-save"]');
-  }
+  assert.match(await contents(".one-table-step h2"), /A 基期量/);
+  const continueButton = '[data-m="field-save-next"]';
+  const saveBox = await box(continueButton);
+  assert.equal(await fitsViewport(continueButton), true);
+  assert.equal(await js(`Boolean(${q('[data-m="native"]')})`), false);
+  await click('[data-m="table-tools"]');
+  await click('dialog [data-m="native"]');
+  assert.equal(await js("document.activeElement.inputMode"), "decimal");
+  await click('[data-m="table-tools"]');
+  await click('dialog [data-m="native"]');
+  assert.equal(await js("document.activeElement.inputMode"), "none");
+  await click(".one-table-hint summary");
+  await exist(".one-table-hint[open] math mfrac");
+  assert.deepEqual(await box(continueButton), saveBox);
+  await click(continueButton);
+  assert.match(await contents("#numeric-error"), /请先输入答案/);
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await tap('.keypad [data-value="9"]');
+  await tap('.keypad [data-value="backspace"]');
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "");
+  const firstAnswer = (source[0] / (1 + source[2] / 100)).toFixed(2);
+  await change(".numeric-answer", firstAnswer);
+  await click('[data-m="field-save-next"]');
+  assert.match(await contents(".one-table-step h2"), /B 基期量/);
+  assert.deepEqual(await box(continueButton), saveBox);
+  assert.equal(await js('Boolean(document.querySelector("dialog[open]"))'), false);
+  await click('[data-m="table-step"][data-value="-1"]');
+  assert.equal(await js('Number(document.querySelector(".numeric-answer").value)'), Number(firstAnswer));
+  await click('[data-m="table-step"][data-value="1"]');
+  await click('[data-m="table-overview"]');
+  assert.match(await contents(".table-progress"), /1\/13/);
+  await click('.one-table [data-m="table-field"][data-value="1"]');
+  await tap('.keypad [data-value="1"]');
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "1");
+  await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await call("Page.reload", { ignoreCache: false });
+  await exist(".one-table-guided");
+  assert.deepEqual(await js('[...document.querySelectorAll(".fields strong")].map(el => parseFloat(el.textContent))'), source);
+  assert.match(await contents(".one-table-step h2"), /B 基期量/);
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "1");
+  await js(`(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (stores, mode, ...options) {
+      if (stores === "attempts" && mode === "readwrite") {
+        IDBDatabase.prototype.transaction = transaction;
+        throw new DOMException("Test: failed history write", "QuotaExceededError");
+      }
+      return transaction.call(this, stores, mode, ...options);
+    };
+  })()`);
   await click('[data-m="table-submit"]');
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await exist(".one-table-workspace:not([inert]) .one-table-actions");
+  assert.equal(await contents('[data-m="table-submit"]'), "重试保存");
+  await call("Page.reload", { ignoreCache: false });
+  await exist('.one-table-workspace:not([inert]) [data-m="table-submit"]');
+  assert.equal(await contents('[data-m="table-submit"]'), "重试保存");
+  await click('[data-m="table-submit"]');
+  await exist(".table-score");
   assert.match(await contents(".table-score"), /1\/2/);
   assert.equal(await js('[...document.querySelectorAll(".one-table td")].filter(el => el.textContent === "未作答").length'), 11);
-  await click('[data-m="table-mode"][data-value="custom"]');
-  for (const [index, value] of [100, 200, 10, 20].entries()) {
-    await change(`[data-table-source="${index}"]`, value);
-  }
+  // Replay a pending checkpoint left by a reload immediately after the database committed.
+  const readTableAttempts = `async () => {
+    const { readAttempts } = await import("./learning.js");
+    return (await readAttempts()).filter(entry => entry.run?.label === "综合（一表通算）").map(entry => entry.id).sort();
+  }`;
+  const recordedIds = await js(`(${readTableAttempts})()`);
+  assert.equal(recordedIds.length, 2);
+  await js(`(() => {
+    const key = Object.keys(sessionStorage).find(key => key.startsWith("xingce:table-draft:"));
+    const draft = JSON.parse(sessionStorage.getItem(key));
+    draft.modes.random.confirmed = false;
+    sessionStorage.setItem(key, JSON.stringify(draft));
+  })()`);
+  await call("Page.reload", { ignoreCache: false });
   await click('[data-m="table-submit"]');
+  await exist(".table-score");
+  assert.match(await contents(".table-score"), /1\/2/);
+  assert.deepEqual(await js(`(${readTableAttempts})()`), recordedIds);
+  await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await click('[data-m="table-mode"][data-value="custom"]');
+  for (const [index, value] of [100, 200, "10%", "20％"].entries()) {
+    await js(`(() => {
+      const input = ${q(`[data-table-source="${index}"]`)};
+      input.value = ${JSON.stringify(String(value))};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+  }
+  await call("Page.reload", { ignoreCache: false });
+  await exist('[data-table-source="0"]');
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-table-source]")].map(input => input.value)'), ["100", "200", "10%", "20％"]);
+  await js('document.querySelector(\'[data-table-source="2"]\').focus()');
+  await pressKey("Enter", "Enter", 13);
+  assert.equal(await js("document.activeElement.dataset.tableSource"), "3");
+  await pressKey("Enter", "Enter", 13);
   assert.match(await contents(".one-table"), /90\.91[\s\S]*166\.67[\s\S]*16\.47[\s\S]*32\.00/);
+  assert.equal(await js('document.querySelectorAll(".one-table math").length'), 13);
+  assert.equal(await js('document.querySelector(".one-table-data").scrollWidth <= document.querySelector(".one-table-data").clientWidth'), true);
+  await click('[data-m="table-mode"][data-value="random"]');
+  assert.match(await contents(".table-score"), /1\/2/);
+  await click('[data-m="table-mode"][data-value="custom"]');
+  assert.match(await contents(".one-table"), /90\.91/);
+  await js(`(() => {
+    const input = document.querySelector('[data-table-source="0"]');
+    input.value = "110";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  assert.equal(await contents("[data-table-result]"), "—");
+  await click('[data-m="table-submit"]');
+  assert.equal(await contents("[data-table-result]"), "100.00");
   await click('[data-m="table-reset"]');
   await click('[data-m="table-submit"]');
   assert.match(await contents(".form-error"), /四项/);
+  console.log("通过 · 一表通算断网刷新恢复随机数据和输入，保存失败后重试，重复提交去重，自定义刷新恢复");
+  await call("Emulation.setDeviceMetricsOverride", desktop);
   await page("fill");
   await click('[data-value="annual"]');
   await change('[name="pace"]', "manual");
@@ -634,6 +789,7 @@ try {
   await until(async () => (await contents("h1")) === "本次练习结果", "填空结果");
   assert.equal(await js('document.querySelectorAll(".review-card .question-chart").length'), 3);
   assert.match(await contents(".review-card"), /基期量[\s\S]*末期量[\s\S]*间隔/);
+  await exist(".review-explanation math mroot");
   await page("history/fill");
   await exist(".history-row");
   assert.match(await contents(".history-row"), /答对 0 \/ 3 题/);
@@ -650,7 +806,7 @@ try {
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   await click('[data-m="tools"]');
   await click('[data-m="formula"]');
-  await exist("dialog[open]");
+  await exist("dialog[open] .formula-content math");
   await pressKey("Escape", "Escape", 27);
   await until(() => js('!document.querySelector("dialog[open]") && document.activeElement.dataset.m === "tools"'), "从公式弹窗回到工具按钮");
   for (let i = 1; i <= 5; i++) {
@@ -765,18 +921,25 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "中等宽度首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f6f6f0");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f3f5fa");
   assert.equal(await js('getComputedStyle(document.querySelector(".sidebar")).position'), "sticky");
   assert.equal(await js('getComputedStyle(document.querySelector(".nav")).display'), "flex");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
   const modules = await box(".home-modules");
   const overview = await box(".home-overview");
-  assert.ok(Math.abs(modules.y + modules.height - overview.y - overview.height) < 1);
+  const hero = await box(".hero");
+  assert.ok(Math.abs(hero.y - overview.y) < 1);
+  assert.ok(modules.y >= hero.y + hero.height);
+  assert.ok(Math.abs(modules.x - hero.x) < 1 && Math.abs(modules.width - hero.width) < 1);
+  assert.ok(modules.x + modules.width < overview.x);
+  await exist(".home-overview .activity");
   await page("settings");
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
-  const grip = await box(".hand-settings .settings-actions");
-  const version = await box('[aria-labelledby="version-title"] .settings-actions');
-  assert.ok(Math.abs(grip.y + grip.height / 2 - version.y - version.height / 2) < 1);
+  const email = await box('[data-sync-form="password"] [name="email"]');
+  const password = await box('[data-sync-form="password"] [name="password"]');
+  const login = await box('[data-sync-form="password"] button');
+  assert.ok(email.x < password.x && password.x < login.x);
+  assert.ok(Math.abs(email.y - password.y) < 1 && Math.abs(email.y - login.y) < 1);
   await call("Emulation.setDeviceMetricsOverride", desktop);
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
   await page("stats");
@@ -789,6 +952,23 @@ try {
   const first = await box(".settings-grid .settings-panel:first-child");
   const second = await box(".settings-grid .settings-panel:nth-child(2)");
   assert.ok(first.y + first.height < second.y && Math.abs(first.x - second.x) < 1);
+  await page("train/toFraction");
+  await exist(".conversion-training");
+  const readingFont = () => js('parseFloat(getComputedStyle(document.querySelector("#question-title")).fontSize)');
+  const standard = await readingFont();
+  const nextPosition = await box("#next");
+  await page("settings");
+  await click('[data-action="reading-size"][data-value="extra"]');
+  await call("Page.reload", { ignoreCache: false });
+  await exist('[data-action="reading-size"][data-value="extra"][aria-pressed="true"]');
+  await page("train/toFraction");
+  await exist(".conversion-training");
+  assert.ok(Math.abs(await readingFont() / standard - 1.32) < .015);
+  assert.deepEqual(await box("#next"), nextPosition);
+  assert.equal(await fitsViewport("[data-choice]"), true);
+  await page("settings");
+  await click('[data-action="reading-size"][data-value="standard"]');
+  console.log("通过 · iPad 并排登录表单、首页分区排列、阅读字号放大并跨刷新保留，答题按钮位置固定");
   await page("home");
   await exist(".home-grid");
   await call("Emulation.setDeviceMetricsOverride", { width: 744, height: 1133, deviceScaleFactor: 1, mobile: true });
@@ -801,7 +981,7 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "移动端首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#111c23");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#101725");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
   await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await call("Page.navigate", { url: url + "index.html#history/practical" });
@@ -970,8 +1150,22 @@ try {
   await exist('[data-m="start"]');
   assert.equal(await js(`Boolean(${q('.config-actions a[href="#round"]')})`), false);
   assert.deepEqual(await records(), recordsAfterPractice);
+  await page("one-table");
+  await exist(".one-table-guided");
+  await click('.keypad [data-value="8"]');
+  const tableSource = await contents(".table-sources");
+  release = `v${Number(idleVersion.slice(1)) + 1}`;
+  await page("home");
+  await returnToForeground();
+  await until(async () => await upgradeVersion() === release, "返回首页后更新一表通算");
+  await page("one-table");
+  await exist(".one-table-guided");
+  assert.equal(await contents(".table-sources"), tableSource);
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "8");
+  assert.deepEqual(await records(), recordsAfterPractice);
+  assert.equal(await preferences(), customPreferences);
   assert.deepEqual(errors, []);
-  console.log("通过 · 回前台检查更新，弹窗及写入受保护，暂停的题组与答案输入跨版本更新可恢复");
+  console.log("通过 · 回前台检查更新，弹窗及写入受保护，暂停的题组及一表通算输入跨版本更新可恢复");
   }
 } finally {
   socket?.close();

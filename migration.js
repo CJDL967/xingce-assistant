@@ -1,6 +1,8 @@
 import { analysisTypes, defaultCustom, difficultyLabels, fillQuestionLimits, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
 import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
 
+import { formatFormula, formatMathText, mathElement, mathFraction as fraction, mathIdentifier as variable, mathOperator as operator } from "./math-notation.js";
+
 export const migrationPages = ["calc", "fill", "practical", "round", "result", "history", "detail", "one-table"];
 const titles = { calc: "基础计算练习", fill: "资料分析填空题", practical: "资料分析实战题", reasoning: "数字推理专项" };
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
@@ -11,9 +13,50 @@ const groups = [
   ["增长相关", ["base", "growth", "points", "compareGrowth", "compareBase", "annual"]],
   ["比重相关", ["percent", "fractionLow", "fractionHigh", "baseShare", "compareFraction", "mean"]],
 ];
+const presetLabels = {
+  times21: "2 位 × 1 位", times31: "3 位 × 1 位", times22: "2 位 × 2 位",
+  times11: "2 位 × 11", times15: "2 位 × 15",
+  divide31: "3 位 ÷ 1 位", divide32: "3 位 ÷ 2 位", divide53: "5 位 ÷ 3 位", divide34: "3 位 ÷ 4 位",
+  fractionLow: "真分数计算", fractionHigh: "假分数计算", comprehensive: "一表通算",
+};
+const calculationGroups = [
+  ["加减与凑整", ["addSub2", "hundred", "add3", "sub3", "addSub3", "sum", "mixed"]],
+  ["乘法与估算", ["times21", "times31", "times11", "times15", "times22", "estimate"]],
+  ["除法", ["divide31", "divide32", "divide53", "divide34"]],
+];
 const preferenceKey = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
 const draftKey = `xingce:round-draft:${new URL("./", import.meta.url).pathname}`;
+const tableDraftKey = `xingce:table-draft:${new URL("./", import.meta.url).pathname}`;
 const defaultFillAmount = topic => ["annual", "mean"].includes(topic) ? 5 : 10;
+
+const one = "<mn>1</mn>";
+const plus = operator("+"), minus = operator("−"), times = operator("×");
+const percent = `${times}<mn>100</mn>${operator("%")}`;
+const aNow = variable("A", "现"), bNow = variable("B", "现");
+const aBase = variable("A", "基"), bBase = variable("B", "基");
+const rateA = variable("r", "A"), rateB = variable("r", "B");
+const factorA = one + plus + rateA, factorB = one + plus + rateB;
+const brackets = content => operator("(") + content + operator(")");
+const tableSourceMath = [aNow, bNow, rateA, rateB];
+const tableFormulas = {
+  "A 基期量": fraction(aNow, factorA),
+  "B 基期量": fraction(bNow, factorB),
+  "A 增长量": aNow + minus + aBase,
+  "B 增长量": bNow + minus + bBase,
+  "现期比重（%）": fraction(aNow, bNow) + percent,
+  "基期比重（%）": fraction(aBase, bBase) + percent,
+  "两期比重差（百分点）": "<mtext>现期比重</mtext>" + minus + "<mtext>基期比重</mtext>",
+  "比值增长率（%）": fraction(factorA, factorB) + minus + one,
+  "基期和": aBase + plus + bBase,
+  "基期差": bBase + minus + aBase,
+  "隔年增长率（%）": brackets(factorA) + times + brackets(factorB) + minus + one,
+  "AB 和增长率（%）": fraction(aNow + plus + bNow, aBase + plus + bBase) + minus + one,
+  "AB 差增长率（%）": fraction(bNow + minus + aNow, bBase + minus + aBase) + minus + one,
+};
+
+const tableFieldCount = Object.keys(tableFormulas).length;
+const math = (expression, label) => mathElement(expression, label, "one-table-math");
+const tableInput = (value, percentage) => normalizeAnswer(percentage ? value.trim().replace(/[%％]$/, "") : value);
 
 const option = (key, label, current) => `<option value="${key}" ${String(key) === String(current) ? "selected" : ""}>${label}</option>`;
 const select = (items, current) => Object.entries(items).map(([key, label]) => option(key, label, current)).join("");
@@ -54,13 +97,43 @@ function loadDraft() {
   } catch { /* In-progress practice still works in memory. */ }
 }
 
+function loadTableDraft() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(tableDraftKey));
+    if (saved?.version !== 1) return {};
+    const modes = {};
+    for (const mode of ["random", "custom"]) {
+      const state = saved.modes?.[mode];
+      if (state?.mode !== mode || typeof state.id !== "string" || !Number.isFinite(state.started) ||
+          !Array.isArray(state.data) || state.data.length !== 4 || !state.data.every(Number.isFinite) ||
+          !Array.isArray(state.custom) || state.custom.length !== 4 || !state.custom.every(value => typeof value === "string") ||
+          !Number.isInteger(state.index) || state.index < 0 || state.index >= tableFieldCount) continue;
+      const fields = (values, valid) => Object.fromEntries(Object.entries(values ?? {}).filter(([key, value]) =>
+        /^(0|[1-9]\d*)$/.test(key) && Number(key) < tableFieldCount && valid(value)));
+      modes[mode] = {
+        ...state,
+        answers: fields(state.answers, value => typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))),
+        drafts: fields(state.drafts, value => typeof value === "string" && value.length <= 20),
+        elapsed: fields(state.elapsed, Number.isFinite),
+        digits: Array.isArray(state.digits) && state.digits.length === 10 &&
+          [...state.digits].sort().join("") === "0123456789" ? state.digits : undefined,
+        opened: performance.now(), saving: false,
+      };
+    }
+    return { modes, active: modes[saved.active] };
+  } catch { return {}; }
+}
+
 export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, attempts, changed }) {
   const pref = loadPreferences();
   const top = (title, detail, back = "home") => heading(title, detail, back);
+  const notation = text => formatMathText(text, escape);
   let draft = loadDraft();
   let round;
   let currentPage;
-  let table;
+  const tableDraft = loadTableDraft();
+  const tableModes = tableDraft.modes ?? {};
+  let table = tableDraft.active;
   let dialogState;
   let advance;
   let timer;
@@ -118,8 +191,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     return modal;
   }
 
-  function close() {
-    view.querySelector("dialog")?.close();
+  function close(result = "") {
+    view.querySelector("dialog")?.close(result);
     dialogState = undefined;
   }
 
@@ -132,7 +205,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const header = top(titles[page], !calc && !practical ? "公式估算、比较与一表通。" : "");
     const cards = keys => `<div class="preset-grid">${keys.map(key => {
       const label = (calc ? presets : analysisTypes)[key];
-      return btn("preset", label, "preset", `data-value="${key}" aria-pressed="${values.selected === key}"`);
+      const caption = presetLabels[key];
+      return btn("preset", caption ?? label, "preset",
+        `data-value="${key}" aria-pressed="${values.selected === key}"${caption ? ` aria-label="${escape(label)}"` : ""}`);
     }).join("")}</div>`;
     const quantity = page === "fill" ? fillQuestionLimits : { min: calc ? 5 : 1, max: calc ? 100 : 50 };
     const amount = calc ? { 10: ["快速", "10 题"], 15: ["正常", "15 题"] } : practical ?
@@ -144,8 +219,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const customDescription = values.custom?.kind === "power"
       ? `幂运算 · ${values.custom.powers.map(value => value === 2 ? "平方" : "立方").join("、")} · ${values.custom.baseMode === "range" ? `底数 ${values.custom.baseMin} 至 ${values.custom.baseMax}` : `底数 ${values.custom.baseDigits} 位`}`
       : values.custom ? `首数 ${values.custom.digits} 位 · ${values.custom.operations.join("、")} · 第二个数 ${values.custom.mode === "fixed" ? values.custom.fixed : values.custom.mode === "range" ? `${values.custom.min} 至 ${values.custom.max}` : `${values.custom.secondDigits} 位`}` : "";
-    return `${header}<div class="practice-config${practical ? "" : " practice-config-split"}">${practical ? "" : `<section class="surface config-panel">
-      <h2>题型</h2>${calc ? cards(Object.keys(presets)) : groups.map(([label, keys]) => `<h3>${label}</h3>${cards(keys)}`).join("")}
+    const sections = calc ? calculationGroups : groups;
+    return `${header}<div class="practice-config${practical ? "" : " practice-config-split"}">${practical ? "" : `<section class="surface config-panel practice-types">
+      <div class="selection-heading"><h2>题型</h2>${calc ? btn("preset", "自定义", "secondary preset-custom", `data-value="custom" aria-pressed="${values.selected === "custom"}"`) : ""}</div>
+      ${sections.map(([label, keys]) => `<h3>${label}</h3>${cards(keys)}`).join("")}
       ${calc && values.selected === "custom" ? `<p class="muted">${escape(customDescription)}</p>` : ""}
       ${calc && ["times11", "times15"].includes(values.selected) ? '<p class="muted">两位数固定乘法共有 90 道不同的算式，超过 90 题后会出现重复题。</p>' : ""}
       </section>`}
@@ -287,7 +364,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       `data-value="${value}" ${named} ${disabled ? "disabled" : ""}`);
   }
 
-  function keypad(digits, action, label = "确定", disabled = false) {
+  function keypad(digits, action, label = "确定", disabled = false, submit = btn(action, label, "primary keypad-submit thumb-submit")) {
     const digit = i => numberKey(digits[i], digits[i], disabled);
     const utility = (key, text) => numberKey(key, text, disabled);
     return `<div class="keypad" role="group" aria-label="屏幕数字键盘">
@@ -295,15 +372,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${digit(3)}${digit(4)}${digit(5)}${utility("right", "›")}
       ${digit(6)}${digit(7)}${digit(8)}${utility("clear", "清空")}
       ${utility("sign", "±")}${digit(9)}${utility(".", ".")}${utility("backspace", "⌫")}
-      ${btn(action, label, "primary keypad-submit thumb-submit")}</div>`;
+      ${submit}</div>`;
   }
 
   function numericEditor(label, value, locked = false) {
     return `<div class="numeric-row"><input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
       enterkeyhint="done" aria-label="${label}" aria-describedby="numeric-error" value="${escape(value)}" placeholder="输入答案" ${locked ? "readonly" : ""}>
-      <div class="numeric-tools">${numberKey("left", "‹", locked)}${numberKey("right", "›", locked)}
-      ${btn("native", '<span class="system-keyboard-icon" aria-hidden="true"></span><span class="system-keyboard-label">系统键盘</span>',
-        "secondary system-keyboard", `aria-label="系统键盘" ${locked ? "disabled" : ""}`)}</div></div>`;
+      <div class="numeric-tools">${numberKey("left", "‹", locked)}${numberKey("right", "›", locked)}</div></div>`;
   }
 
   function advancesAutomatically(question, choice) {
@@ -333,9 +408,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       <section class="surface drill fit-stage">
       <div class="round-reading" role="region" tabindex="0" aria-label="题目与材料">
         <div class="question-meta"><span>${escape(question.instruction)}</span><span class="run-timer">${timerText()}</span></div>
-        <h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${escape(question.prompt)}</h1>
+        <h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${mode === "calc" ? formatFormula(question.prompt, escape) : notation(question.prompt)}</h1>
         ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}">
-          <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${escape(question.explanation)}</p></div>
+          <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${notation(question.explanation)}</p></div>
         </div>` : ""}
         ${material(question.data)}${round.ink ? inkPad() : ""}
       </div>
@@ -343,7 +418,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${compactFeedback ? `<div class="submitted-answer"><span>你的答案</span><strong>${escape(choice)}</strong></div>` :
         numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
         `<div class="answers">${question.options.map((value, ix) =>
-        btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${escape(value)}</strong>`,
+        btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${notation(value)}</strong>`,
         `answer ${answered && !practical && value === question.answer ? "correct" :
           answered && value === choice ? practical ? "selected" : "incorrect" : ""}`,
           `data-value="${ix}" aria-pressed="${value === choice}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
@@ -359,11 +434,15 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   function roundTools() {
     const { config, mode, review, ink, focus } = round;
     const practical = mode === "practical" && !review;
+    const question = config.questions[round.index];
     show("练习工具", `<div class="practice-tools">
       ${btn("focus", "沉浸模式", "secondary", `aria-pressed="${focus}"`)}
       ${btn("ink", "触控笔", "secondary", `aria-pressed="${ink}"`)}
       ${review ? "" : btn("restart", "重新开始")}
-      ${practical ? btn("show-answer", "查看答案") + btn("formula", "查看公式") + btn("submit-round", "提交练习", "primary") : ""}
+      ${practical ? btn("show-answer", "查看答案") : ""}
+      ${practical || question.formula ? btn("formula", "查看公式") : ""}
+      ${question.input === "numeric" && round.choice === undefined ? nativeKeyboardTool() : ""}
+      ${practical ? btn("submit-round", "提交练习", "primary") : ""}
       </div>${mode === "calc" && config.selected === "addSub2" && config.amount === 10 && !review ?
         '<p class="pending">用时参考（原端样本） 合格 28 秒 · 良好 22 秒 · 优秀 18 秒。其他配置待核验。</p>' : ""}
       <div class="action-row">${btn("close", "关闭")}</div>`);
@@ -464,13 +543,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const correct = isCorrect(question, selected);
     return `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
       <span class="status-tag ${correct ? "right-text" : "wrong-text"}">${correct ? "回答正确" : "回答错误"}</span></div>
-      <h2>${escape(question.prompt)}</h2>${material(question.data)}
+      <h2>${notation(question.prompt)}</h2>${material(question.data)}
       ${question.options ? `<ol class="review-options">${question.options.map((value, index) =>
-        `<li class="${value === question.answer ? "right-text" : value === selected ? "wrong-text" : ""}">${question.options.length === 2 ? index + 1 : letters[index]}. ${escape(value)}</li>`).join("")}</ol>` : ""}
-      <dl class="review-answers"><div><dt>你的${question.options ? "选择" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${escape(selected)}</dd></div>
-        <div><dt>正确${question.options ? "选项" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${escape(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</dd></div>
+        `<li class="${value === question.answer ? "right-text" : value === selected ? "wrong-text" : ""}">${question.options.length === 2 ? index + 1 : letters[index]}. ${notation(value)}</li>`).join("")}</ol>` : ""}
+      <dl class="review-answers"><div><dt>你的${question.options ? "选择" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${notation(selected)}</dd></div>
+        <div><dt>正确${question.options ? "选项" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${notation(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</dd></div>
         <div><dt>单题用时</dt><dd>${time(duration)}</dd></div></dl>
-      <p class="muted review-explanation">${escape(question.explanation)}</p>
+      <p class="muted review-explanation">${notation(question.explanation)}</p>
       ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
   }
 
@@ -531,54 +610,122 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${mode === "practical" ? ruleNote("累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。") : ""}`;
   }
 
-  function newTable() {
+  function newTable(mode) {
     const integer = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
-    table = { mode: "random", data: [integer(200, 1000), integer(200, 1000), integer(30, 500) / 10, integer(30, 500) / 10],
-      answers: {}, started: Date.now(), confirmed: false, custom: ["", "", "", ""] };
+    const data = mode === "random" ? [integer(200, 1000), integer(200, 1000), integer(30, 500) / 10, integer(30, 500) / 10] : [0, 0, 0, 0];
+    return { mode, data, id: crypto.randomUUID(),
+      answers: {}, drafts: {}, elapsed: {}, index: 0, overview: false, digits: digitsFor(pref.fill.layout),
+      opened: performance.now(), started: Date.now(), confirmed: false, custom: ["", "", "", ""] };
+  }
+
+  function saveTableDraft() {
+    const modes = Object.fromEntries(Object.entries(tableModes).map(([mode, state]) => {
+      const { opened, saving, ...draft } = state;
+      return [mode, draft];
+    }));
+    try {
+      sessionStorage.setItem(tableDraftKey, JSON.stringify({ version: 1, active: table.mode, modes }));
+    } catch { /* Practice still works in memory if browser storage is unavailable. */ }
+  }
+
+  function tableFormula(question) {
+    return math(tableFormulas[question.prompt], escape(question.formula));
+  }
+
+  function redrawTable(scrollTop = 0) {
+    redraw();
+    const data = view.querySelector(".one-table-data");
+    if (data) data.scrollTop = scrollTop;
+  }
+
+  function isGuidedTable() {
+    return currentPage === "one-table" && table?.mode === "random" && !table.overview && !table.submittedAt;
+  }
+
+  function guidedTable(questions, count) {
+    const { index, answers, drafts, digits } = table;
+    const question = questions[index];
+    const title = question.prompt.replace(/（(?:%|百分点)）$/, "");
+    const unit = question.prompt.endsWith("（%）") ? "%" : question.prompt.endsWith("（百分点）") ? "百分点" : "";
+    const remaining = questions.some((item, position) => position !== index && item.computable && !Object.hasOwn(answers, position));
+    const saveButtons = `<div class="one-table-keypad-actions keypad-submit">
+      ${btn("table-submit", "提交答案", "secondary thumb-submit")}
+      ${btn("field-save-next", remaining ? "保存并下一项" : "保存并查看全表", "primary thumb-submit")}
+      </div>`;
+    return `<section class="surface one-table-guided" aria-label="逐项作答">
+      <div class="one-table-reading">
+        <div class="one-table-step">
+          ${btn("table-step", "‹", "secondary", `data-value="-1" aria-label="上一项" ${index === 0 ? "disabled" : ""}`)}
+          <div aria-live="polite"><p>第 ${index + 1} 项 / ${questions.length} · 已填 ${count}</p><h2>${escape(title)}</h2></div>
+          ${btn("table-step", "›", "secondary", `data-value="1" aria-label="跳到下一项" ${index + 1 === questions.length ? "disabled" : ""}`)}
+        </div>
+        <details class="one-table-hint"><summary>查看公式 <span class="muted">· ±5%</span></summary>${tableFormula(question)}</details>
+      </div>
+      <div class="one-table-entry">
+        <div class="one-table-input">${numericEditor(`填写${question.prompt}`, drafts[index] ?? answers[index] ?? "")}
+          ${unit ? `<span class="one-table-unit" aria-hidden="true">${unit}</span>` : ""}</div>
+        ${answerError}${keypad(digits, "field-save-next", "保存并下一项", false, saveButtons)}
+      </div></section>`;
   }
 
   function tablePage() {
-    if (!table) newTable();
+    if (!table) {
+      table = tableModes.random = newTable("random");
+      saveTableDraft();
+    }
+    table.digits ??= digitsFor(pref.fill.layout);
     const custom = table.mode === "custom";
-    const sourceLabels = ["现期 A", "现期 B", "增长率 r1（%）", "增长率 r2（%）"];
+    const guided = isGuidedTable();
+    const pending = !custom && table.submittedAt && !table.confirmed;
+    const sourceLabels = ["现期 A", "现期 B", "A 增长率（%）", "B 增长率（%）"];
     const questions = oneTableQuestions(table.data);
-    const answered = questions.filter((_, index) => Object.hasOwn(table.answers, index));
-    const score = answered.filter(question => isCorrect(question, table.answers[questions.indexOf(question)])).length;
-    return `${top("综合（一表通算）", custom ? "填写两个现期量及各自增长率，计算派生字段。" :
-      "点字段看公式，答案允许误差 ±5%。", "fill")}
-      <section class="surface config-panel one-table-settings"><div class="segmented" role="group" aria-label="一表通模式">
+    const answered = Object.entries(table.answers);
+    const score = answered.filter(([index, answer]) => isCorrect(questions[index], answer)).length;
+    const firstEmpty = questions.findIndex((question, index) => question.computable && !Object.hasOwn(table.answers, index));
+    return `<div class="one-table-workspace${guided ? " one-table-practice" : ""}"${table.saving ? ' inert aria-busy="true"' : ""}>${top("一表通算", undefined, "fill")}
+      <section class="surface one-table-settings"><div class="one-table-toolbar"><div class="segmented" role="group" aria-label="一表通模式">
       ${btn("table-mode", "随机", "", `data-value="random" aria-pressed="${!custom}"`)}
       ${btn("table-mode", "自定义", "", `data-value="custom" aria-pressed="${custom}"`)}</div>
-      <div class="fields table-sources">${sourceLabels.map((label, index) => custom
-        ? field(label, `<input type="text" inputmode="decimal" maxlength="20" data-table-source="${index}" value="${escape(table.custom[index])}">`)
-        : `<div class="field"><span>${label}</span><strong>${table.data[index]}${index >= 2 ? "%" : ""}</strong></div>`).join("")}</div>
+      ${guided ? `<div class="one-table-toolbar-actions">${btn("table-overview", "查看全表")}${btn("table-tools", "工具", "secondary", 'aria-haspopup="dialog"')}</div>` :
+        `<span class="muted">${custom ? "增长率按百分数填" : "允许误差 ±5%"}</span>`}</div>
+      <div class="fields table-sources">${sourceLabels.map((label, index) => {
+        const title = `${math(tableSourceMath[index], label)} <span aria-hidden="true">${label}</span>`;
+        return custom ? field(title, `<input type="text" inputmode="decimal" enterkeyhint="${index < 3 ? "next" : "done"}" maxlength="21" data-table-source="${index}"
+          placeholder="${index >= 2 ? "例如 14.7%" : "输入现期量"}" value="${escape(table.custom[index])}">`)
+          : `<div class="field"><span>${title}</span><strong>${table.data[index]}${index >= 2 ? "%" : ""}</strong></div>`;
+      }).join("")}</div>
       </section>
-      <section class="surface config-panel one-table-data"><div class="table-wrap"><table class="one-table"><thead><tr><th scope="col">字段</th><th scope="col">${custom || table.confirmed ? "结果" : "你的答案"}</th>
+      ${guided ? guidedTable(questions, answered.length) :
+      `<section class="surface one-table-data" tabindex="0" aria-label="一表通算字段"><table class="one-table"><thead><tr><th scope="col">${custom ? "字段与公式" : "字段与公式入口"}</th><th scope="col">${custom || table.confirmed ? "结果" : "你的答案"}</th>
       ${!custom && table.confirmed ? '<th scope="col">作答</th>' : ""}</tr></thead><tbody>
       ${questions.map((question, index) => {
         const selected = table.answers[index];
+        const display = table.drafts[index];
         let output = "—";
-        if (!custom && !table.confirmed) output = question.computable ? btn("table-field",
-          selected === undefined ? "输入答案" : escape(selected), "secondary", `data-value="${index}" aria-label="${escape(question.prompt)}：${selected === undefined ? "输入答案" : escape(selected)}"`) : "无法计算";
+        if (pending) output = selected === undefined ? "—" : escape(selected);
+        else if (!custom && !table.confirmed) output = question.computable ? btn("table-field",
+          display && display !== selected ? "继续填写" : selected === undefined ? "填写" : escape(selected),
+          "secondary", `data-value="${index}" aria-label="${escape(question.prompt)}：${selected === undefined ? "填写答案" : escape(selected)}"`) : "无法计算";
         if (table.confirmed) output = question.computable ? Number(question.answer).toFixed(2) : "无法计算";
-        return `<tr><th scope="row">${custom ? `${escape(question.prompt)}<small>${escape(question.formula)}</small>`
-          : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td>${output}</td>
+        return `<tr><th scope="row">${custom ? `${escape(question.prompt)}<div class="one-table-formula">${tableFormula(question)}</div>`
+          : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td${custom ? " data-table-result" : ""}>${output}</td>
           ${!custom && table.confirmed ? `<td>${selected === undefined ? "未作答" :
             `<span class="${isCorrect(question, selected) ? "right-text" : "wrong-text"}"><span aria-hidden="true">${isCorrect(question, selected) ? "✓" : "×"}</span>
             你：${escape(selected)} <span class="sr-only">${isCorrect(question, selected) ? "正确" : "错误"}</span></span>`}</td>` : ""}</tr>`;
-      }).join("")}</tbody></table></div>
-      ${ruleNote("网页一表通的比重指 A/B。无定义的计算显示「无法计算」。")}</section>
-      <div class="config-actions glass"><div class="action-row">
+      }).join("")}</tbody></table></section>
+      <div class="config-actions glass one-table-actions"><div class="action-row">
         ${!custom && table.confirmed ? `<p class="table-score" role="status">得分 ${score}/${answered.length}</p>` :
-          btn("table-submit", custom ? "填写数据后提交" : "提交答案", "primary")}
-        ${btn("table-reset", custom ? "清空数据" : "刷新数据")}</div>${errorSlot}</div>`;
+          btn("table-submit", custom ? "计算结果" : pending ? "重试保存" : "提交答案", "primary")}
+        ${!custom && !table.confirmed && !pending ? `<span class="table-progress">已填 ${answered.length}/${questions.length}</span>
+          ${btn("table-field", "继续作答", "secondary", `data-value="${firstEmpty < 0 ? table.index : firstEmpty}"`)}` : ""}
+        ${pending ? '<span class="table-progress">等待保存本次结果</span>' : btn("table-reset", custom ? "清空数据" : "刷新数据")}</div>${errorSlot}</div>`}</div>`;
   }
 
   async function submitTable() {
     if (table.mode === "custom") {
       const raw = [...view.querySelectorAll("[data-table-source]")].map(input => input.value);
       table.custom = raw;
-      const values = raw.map(normalizeAnswer);
+      const values = raw.map((value, index) => tableInput(value, index >= 2));
       if (values.some(value => value === null)) return message("请填写全部四项有效数字。");
       const data = values.map(Number);
       if (data.some(value => !Number.isFinite(value) || Math.abs(value) > 1e9) ||
@@ -587,38 +734,113 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       }
       table.data = data;
       table.confirmed = true;
-      redraw();
+      saveTableDraft();
+      redrawTable();
+      view.querySelector(".one-table-data")?.focus({ preventScroll: true });
       return;
     }
-    if (table.confirmed) return;
-    table.confirmed = true;
-    const id = crypto.randomUUID();
-    const selected = oneTableQuestions(table.data).flatMap((question, index) => {
-      if (!Object.hasOwn(table.answers, index)) return [];
-      return [{ id: crypto.randomUUID(), at: Date.now(), elapsed: table.elapsed?.[index] ?? 0,
-        question, selected: table.answers[index], run: { id, started: table.started,
-          mode: "fill", settings: "随机 · 一表通", label: "综合（一表通算）", amount: 13, position: index + 1 } }];
-    });
-    redraw();
-    try {
-      await storeAttempts(selected);
-      await changed();
-    } catch {
-      notify("已显示得分，学习记录保存失败。");
+    const state = table;
+    if (state.confirmed || state.saving) return;
+    if (!state.submittedAt) {
+      if (isGuidedTable() && !saveTableInput(true) && elementInput().value.trim()) {
+        return reportInvalidAnswer(elementInput());
+      }
+      const invalid = Object.keys(state.drafts).find(index => state.drafts[index].trim());
+      if (invalid !== undefined) {
+        openTableField(Number(invalid));
+        return reportInvalidAnswer(elementInput());
+      }
+      state.submittedAt = Date.now();
+      saveTableDraft();
     }
+    const selected = oneTableQuestions(state.data).flatMap((question, index) => {
+      if (!Object.hasOwn(state.answers, index)) return [];
+      return [{ id: `${state.id}:${index}`, at: state.submittedAt, elapsed: state.elapsed[index] ?? 0,
+        question, selected: state.answers[index], run: { id: state.id, started: state.started,
+          mode: "fill", settings: "随机 · 一表通", label: "综合（一表通算）", amount: tableFieldCount, position: index + 1 } }];
+    });
+    state.saving = true;
+    redrawTable();
+    try {
+      if (selected.length) await storeAttempts(selected);
+      state.confirmed = true;
+    } catch {
+      notify("学习记录暂未保存，请重试。");
+    } finally {
+      state.saving = false;
+      saveTableDraft();
+      if (table === state && view.querySelector(".one-table-workspace")) redrawTable();
+    }
+    if (state.confirmed && selected.length) await changed();
   }
 
-  function fieldDialog(index) {
+  function openTableField(index) {
+    if (table.submittedAt || !oneTableQuestions(table.data)[index]?.computable) return;
+    table.index = index;
+    table.overview = false;
+    table.opened = performance.now();
+    saveTableDraft();
+    redrawTable();
+    elementInput()?.focus({ preventScroll: true });
+  }
+
+  function showTableOverview(focus = true) {
+    table.overview = true;
+    saveTableDraft();
+    redrawTable(table.scrollTop);
+    if (focus) view.querySelector(".one-table-data")?.focus({ preventScroll: true });
+  }
+
+  function saveTableInput(quiet = false) {
+    const input = elementInput();
+    const { index } = table;
     const question = oneTableQuestions(table.data)[index];
-    if (!question?.computable || table.confirmed) return;
-    const modal = show(question.prompt, `${numericEditor("字段答案", table.answers[index] ?? "")}${answerError}
-      ${keypad(digitsFor(pref.fill.layout), "field-save")}${btn("close", "取消")}`, { index, opened: performance.now() });
-    modal.classList.add("field-keyboard-drawer");
-    modal.querySelector(".numeric-answer").focus({ preventScroll: true });
+    const value = tableInput(input.value, question.prompt.endsWith("（%）"));
+    if (value === null) {
+      if (input.value.trim()) table.drafts[index] = input.value;
+      else {
+        delete table.answers[index];
+        delete table.drafts[index];
+        delete table.elapsed[index];
+      }
+      saveTableDraft();
+      if (!quiet) reportInvalidAnswer(input);
+      return false;
+    }
+    if (table.answers[index] !== value) {
+      table.answers[index] = value;
+      table.elapsed[index] = (table.elapsed[index] ?? 0) + Math.round(performance.now() - table.opened);
+    }
+    delete table.drafts[index];
+    saveTableDraft();
+    return true;
+  }
+
+  function nextTableField() {
+    if (!saveTableInput()) return;
+    const choices = oneTableQuestions(table.data);
+    const blank = (item, index) => item.computable && !Object.hasOwn(table.answers, index);
+    const after = choices.findIndex((item, index) => index > table.index && blank(item, index));
+    const target = after >= 0 ? after : choices.findIndex(blank);
+    if (target >= 0) openTableField(target);
+    else {
+      showTableOverview(false);
+      view.querySelector('[data-m="table-submit"]')?.focus({ preventScroll: true });
+    }
   }
 
   function elementInput() {
     return (view.querySelector("dialog[open]") ?? view).querySelector(".numeric-answer");
+  }
+
+  function nativeKeyboardTool() {
+    return btn("native", elementInput()?.inputMode === "decimal" ? "收起系统键盘" : "使用系统键盘");
+  }
+
+  function captureTableInput(input) {
+    if (!isGuidedTable() || !input?.closest(".one-table-guided")) return;
+    table.drafts[table.index] = input.value;
+    saveTableDraft();
   }
 
   function pushKey(value) {
@@ -643,6 +865,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     } else if (value === "backspace") input.setRangeText("", from === to ? Math.max(0, from - 1) : from, to, "end");
     else if (input.value.length - (to - from) < 20) input.setRangeText(value, from, to, "end");
     resetInputError(input);
+    captureTableInput(input);
     if (!view.querySelector("dialog[open]")) queueCheckpoint();
     input.focus({ preventScroll: true });
   }
@@ -659,22 +882,18 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     message("");
   }
 
-  function submitInput(fieldEdit = false) {
+  function reportInvalidAnswer(input) {
+    input.setAttribute("aria-invalid", "true");
+    input.focus({ preventScroll: true });
+    message(input.value.trim() ? "请输入有效数值（最多 20 个字符）。" : "请先输入答案。");
+  }
+
+  function submitInput() {
     const input = elementInput();
-    if (!input || (!fieldEdit && round?.choice !== undefined)) return;
+    if (!input || round?.choice !== undefined) return;
     const value = normalizeAnswer(input.value);
-    if (value === null) {
-      input.setAttribute("aria-invalid", "true");
-      input.focus({ preventScroll: true });
-      return message(input.value.trim() ? "请输入有效数值（最多 20 个字符）。" : "请先输入答案。");
-    }
-    if (!fieldEdit) return submitChoice(value);
-    const { index, opened } = dialogState;
-    table.answers[index] = value;
-    (table.elapsed ??= {})[index] = Math.round(performance.now() - opened);
-    close();
-    redraw();
-    view.querySelector(`[data-m="table-field"][data-value="${index}"]`)?.focus();
+    if (value === null) reportInvalidAnswer(input);
+    else submitChoice(value);
   }
 
   function exportSet() {
@@ -754,18 +973,45 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const input = event.target;
     if (input.matches(".numeric-answer")) {
       resetInputError(input);
+      captureTableInput(input);
       if (!input.closest("dialog")) queueCheckpoint();
     }
-    if (currentPage === "one-table" && input.matches("[data-table-source]")) table.custom[input.dataset.tableSource] = input.value;
+    if (currentPage === "one-table" && input.matches("[data-table-source]")) {
+      table.custom[input.dataset.tableSource] = input.value;
+      if (table.confirmed) {
+        table.confirmed = false;
+        for (const result of view.querySelectorAll("[data-table-result]")) result.textContent = "—";
+      }
+      saveTableDraft();
+    }
   });
+
+  view.addEventListener("toggle", event => {
+    const hint = event.target;
+    if (!hint.matches(".one-table-reading .one-table-hint[open]")) return;
+    const reading = hint.closest(".one-table-reading");
+    const bottom = hint.getBoundingClientRect().bottom;
+    reading.scrollTop += Math.max(0, bottom - reading.getBoundingClientRect().bottom);
+  }, true);
 
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
-    if (target.closest("dialog[open]")) {
+    if (event.key === "Enter" && currentPage === "one-table" && target.matches("[data-table-source]")) {
+      event.preventDefault();
+      const next = view.querySelector(`[data-table-source="${Number(target.dataset.tableSource) + 1}"]`);
+      if (next) next.focus();
+      else submitTable();
+      return;
+    }
+    if (target.closest("dialog[open]")) return;
+    if (isGuidedTable()) {
       if (event.key === "Enter" && target.matches(".numeric-answer")) {
         event.preventDefault();
-        submitInput(true);
+        nextTableField();
+      } else if (!target.matches("input, textarea") && /^[0-9.+-]$/.test(event.key)) {
+        event.preventDefault();
+        pushKey(event.key);
       }
       return;
     }
@@ -808,6 +1054,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   });
   window.addEventListener("pagehide", () => {
     if (currentPage === "round") saveDraft();
+    if (isGuidedTable()) captureTableInput(elementInput());
   });
 
   view.addEventListener("click", async event => {
@@ -845,7 +1092,6 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       }
       case "start":
         if (currentPage === "fill" && pref.fill.selected === "comprehensive") {
-          newTable();
           location.hash = "one-table";
         } else startNew(currentPage);
         break;
@@ -869,10 +1115,11 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       case "download-set": downloadSet(); break;
       case "key": pushKey(value); break;
       case "native": {
+        close("focus-answer");
         const input = elementInput();
-        input?.blur();
-        input?.setAttribute("inputmode", "decimal");
-        input?.focus();
+        if (!input || input.readOnly) break;
+        input.inputMode = input.inputMode === "decimal" ? "none" : "decimal";
+        input.focus({ preventScroll: true });
         break;
       }
       case "numeric-submit": submitInput(); break;
@@ -906,8 +1153,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       case "show-answer":
       case "formula": {
         const question = round.config.questions[round.index];
-        const text = action === "formula" ? question.formula ?? question.explanation : question.explanation;
-        show(action === "formula" ? "查看公式" : `正确答案：${escape(question.answer)}`, `<p>${escape(text)}</p>${btn("close", "关闭")}`);
+        const formula = action === "formula" && question.formula;
+        const text = formula ? formatFormula(formula, escape) : notation(question.explanation);
+        show(action === "formula" ? "查看公式" : `正确答案：${escape(question.answer)}`, `<p class="formula-content">${text}</p>${btn("close", "关闭")}`);
         break;
       }
       case "repeat-result": startNew(value); break;
@@ -945,24 +1193,40 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         break;
       case "table-mode":
         if (value === table.mode) break;
-        newTable();
-        table.mode = value;
-        redraw();
+        if (isGuidedTable()) saveTableInput(true);
+        table.scrollTop = view.querySelector(".one-table-data")?.scrollTop ?? table.scrollTop ?? 0;
+        table = tableModes[value] ??= newTable(value);
+        saveTableDraft();
+        redrawTable(table.scrollTop);
         view.querySelector('[data-m="table-mode"][aria-pressed="true"]')?.focus({ preventScroll: true });
         break;
       case "table-reset": {
         const mode = table.mode;
-        newTable();
-        table.mode = mode;
-        redraw();
+        table = tableModes[mode] = newTable(mode);
+        saveTableDraft();
+        redrawTable();
         break;
       }
       case "table-submit": await submitTable(); break;
-      case "table-field": fieldDialog(Number(value)); break;
-      case "field-save": submitInput(true); break;
+      case "table-field":
+        table.scrollTop = view.querySelector(".one-table-data").scrollTop;
+        openTableField(Number(value));
+        break;
+      case "table-step":
+        saveTableInput(true);
+        openTableField(table.index + Number(value));
+        break;
+      case "table-overview":
+        saveTableInput(true);
+        showTableOverview();
+        break;
+      case "table-tools":
+        show("练习工具", `<div class="practice-tools">${nativeKeyboardTool()}</div>`);
+        break;
+      case "field-save-next": nextTableField(); break;
       case "table-formula": {
         const question = oneTableQuestions(table.data)[Number(value)];
-        show(escape(question.prompt), `<p>${escape(question.formula)}</p>${btn("close", "关闭")}`);
+        show(escape(question.prompt), `<div class="one-table-formula formula-dialog">${tableFormula(question)}</div>${btn("close", "关闭")}`);
         break;
       }
     }

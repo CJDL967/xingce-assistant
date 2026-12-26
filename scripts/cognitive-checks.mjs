@@ -129,15 +129,23 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
 
   await js("window.nativeRandom = Math.random; Math.random = () => .99999");
   await launch("guess");
-  for (const i of [0, 0, 1, 2]) await runAction("guess-digit", i);
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  const guessButton = await box(mind("guess-check"));
+  assert.equal(await fitsViewport(mind("guess-check")), true);
+  assert.equal(await js('document.querySelector("#guess-number").inputMode'), "none");
+  for (const i of [0, 0, 1, 2]) await runAction("number-key", i);
   await click(mind("guess-check"));
   assert.match(await contents(".mind-feedback"), /互不重复/);
-  await click(mind("guess-clear"));
-  await input("#guess-number", "0214");
+  await runAction("number-key", "clear");
+  for (const i of [0, 2, 1, 9]) await runAction("number-key", i);
+  await runAction("number-key", "backspace");
+  await runAction("number-key", 4);
   await click(mind("guess-check"));
   assert.match(await contents(".guess-list"), /1A2B/);
+  assert.deepEqual(await box(mind("guess-check")), guessButton);
   await input("#guess-number", "0123");
-  await click(mind("guess-check"));
+  await js('document.querySelector("#guess-number").focus()');
+  await pressKey("Enter", "Enter", 13);
   await textMatch(".feedback", /猜中 0123/, "猜中并保存");
 
   await js("Math.random = () => 0");
@@ -148,7 +156,10 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   const card = index => click(`${mind("card")}[data-index="${index}"]`);
   const op = operator => runAction("operator", operator);
   await card(2); await op("÷"); await card(0);
-  assert.equal(await contents(`${mind("card")}[data-index="0"]`), "8/3");
+  const fraction = `${mind("card")}[data-index="0"] mfrac`;
+  await exist(fraction);
+  assert.equal(await contents(`${fraction} > :first-child`), "8");
+  assert.equal(await contents(`${fraction} > :last-child`), "3");
   await click(mind("reset-cards"));
   assert.deepEqual(await read(mind("card")), ["3", "3", "8", "8"]);
   for (let i = 0; i < 5; i++) {
@@ -220,9 +231,17 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
       await js("fakeOffset += 800");
     }
     await exist("#mental-number");
-    await input("#mental-number", total);
-    await click(mind("flash-submit"));
+    assert.equal(await js('document.querySelector("#mental-number").inputMode'), "none");
+    const submit = await box(mind("flash-submit"));
+    assert.equal(await fitsViewport(mind("flash-submit")), true);
+    for (const digit of String(total)) await runAction("number-key", digit);
+    if (group === 0) {
+      await runAction("number-key", "backspace");
+      await runAction("number-key", String(total).at(-1));
+      await pressKey("Enter", "Enter", 13);
+    } else await click(mind("flash-submit"));
     await textMatch(".mind-feedback", /回答正确/, "闪电心算答案");
+    assert.deepEqual(await box(mind("quiz-next")), submit);
     await quizContinue();
   }
   await js("performance.now = nativeNow");

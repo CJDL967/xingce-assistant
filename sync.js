@@ -30,7 +30,7 @@ export function createCloudSync(project, onStatus, onMerge) {
   let retry = 5000;
   let generation = 0;
   let lastSync = null;
-  let message = session ? "等待同步" : "各设备用同一个邮箱登录即可合并学习记录。";
+  let message = session ? "等待同步" : "";
   let authBusy = false;
   let passwordMessage = "";
   let databaseUsage;

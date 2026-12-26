@@ -1,5 +1,6 @@
 import { reasoningSet, reasoningTypes, shuffle } from "./reasoning.js";
 import { storeAttempts, summarize } from "./learning.js";
+import { formatMathText } from "./math-notation.js";
 
 export const reasoningPages = ["reasoning", "reasoning-run", "reasoning-result"];
 const key = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
@@ -29,6 +30,7 @@ function storePrefs(values) {
 }
 
 export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, changed }) {
+  const notation = text => formatMathText(text, escape);
   const pref = getPrefs();
   let session;
   let current;
@@ -89,16 +91,16 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
       <section class="drill surface fit-stage">
       <div class="round-reading" role="region" tabindex="0" aria-label="数列与解析">
       <p class="question-meta reason-stats" aria-live="polite">${userStats()}</p>
-      <h1 class="word-problem" tabindex="-1">${escape(question.prompt)}</h1>
+      <h1 class="word-problem" tabindex="-1">${notation(question.prompt)}</h1>
       ${entry ? `<div class="feedback ${correct ? "success" : "failure"}" role="status"><div><strong>${correct ? "回答正确" : "回答错误"}</strong>
-        <p>正确答案：${escape(question.answer)}</p><p id="reason-explanation" class="${reveal ? "reason-explanation" : ""}">${escape(question.explanation)}</p></div></div>` : ""}
+        <p>正确答案：${notation(question.answer)}</p><p id="reason-explanation" class="${reveal ? "reason-explanation" : ""}">${notation(question.explanation)}</p></div></div>` : ""}
       ${ink ? inkPad() : ""}
       </div><div class="answer-dock" role="group" aria-label="答题操作">
       <div class="answers reason-answers">${question.options.map((value, index) => {
         const state = entry ? value === question.answer ? "correct" : value === entry.selected ? "incorrect" : "" : index === selection ? "selected" : "";
         const badge = state === "correct" ? '✓<span class="sr-only">正确答案</span>' :
           state === "incorrect" ? '×<span class="sr-only">你的选择，回答错误</span>' : "";
-        return btn("choice", `<span class="answer-key">${letters[index]}</span><strong>${escape(value)}</strong>
+        return btn("choice", `<span class="answer-key">${letters[index]}</span><strong>${notation(value)}</strong>
           <span class="choice-hotkey">${badge || `<kbd>${keys[index]}</kbd>`}</span>`,
           `answer ${state}`, `data-value="${index}" aria-pressed="${index === selection}" ${entry || saving ? "disabled" : ""}`);
       }).join("")}</div>
@@ -120,9 +122,9 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
       <section class="review-list">${items.map(({ question, selected, elapsed }, index) =>
         `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${index + 1} 题 · ${escape(question.variant)}</span>
         <span class="status-tag ${selected === question.answer ? "right-text" : "wrong-text"}">${selected === question.answer ? "回答正确" : "回答错误"}</span></div>
-        <h2>${escape(question.prompt)}</h2><dl class="review-answers"><div><dt>你的选择</dt><dd>${escape(selected)}</dd></div>
-        <div><dt>正确答案</dt><dd>${escape(question.answer)}</dd></div><div><dt>单题用时</dt><dd>${time(elapsed)}</dd></div></dl>
-        <p class="muted review-explanation">${escape(question.explanation)}</p></article>`).join("")}</section>
+        <h2>${notation(question.prompt)}</h2><dl class="review-answers"><div><dt>你的选择</dt><dd>${notation(selected)}</dd></div>
+        <div><dt>正确答案</dt><dd>${notation(question.answer)}</dd></div><div><dt>单题用时</dt><dd>${time(elapsed)}</dd></div></dl>
+        <p class="muted review-explanation">${notation(question.explanation)}</p></article>`).join("")}</section>
       <div class="config-actions glass"><div class="action-row">${(resumeSelection ?? pref.selected).length ? btn("repeat", "再练一组", "primary") : ""}
         <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }

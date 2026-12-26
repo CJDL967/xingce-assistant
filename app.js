@@ -3,6 +3,7 @@ import { finishLocalWrites } from "./local-writes.js";
 import { createMind, mindPages } from "./mind.js";
 import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
+import { formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
 import { dayKey, decodeBackup, readAttempts, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { createCloudSync } from "./sync.js";
@@ -35,11 +36,15 @@ document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" clas
 const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
+const readingSizeKey = `xingce:reading-size:${new URL("./", import.meta.url).pathname}`;
 const answerLayouts = { right: "右手", left: "左手", stacked: "上下" };
+const readingSizes = { standard: "标准", large: "较大", extra: "特大" };
 try {
   const savedLayout = localStorage.getItem(answerHandKey);
   if (Object.hasOwn(answerLayouts, savedLayout)) layout.dataset.answerHand = savedLayout;
-} catch { /* The right-hand layout is available without storage. */ }
+  const savedSize = localStorage.getItem(readingSizeKey);
+  if (Object.hasOwn(readingSizes, savedSize)) layout.dataset.readingSize = savedSize;
+} catch { /* Use the default display settings without storage. */ }
 const toast = document.querySelector("#toast");
 const labels = ["A", "B", "C", "D"];
 const pages = ["home", "mistakes", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages];
@@ -135,7 +140,7 @@ function openModal(id, title, body) {
   dialogOpeners.set(modal, opener);
   modal.querySelector("[data-close-modal]").onclick = () => modal.close();
   modal.addEventListener("close", () => {
-    if (opener?.isConnected && opener !== document.body && !document.querySelector("dialog[open]")) {
+    if (modal.returnValue !== "focus-answer" && opener?.isConnected && opener !== document.body && !document.querySelector("dialog[open]")) {
       opener.focus({ preventScroll: true });
     }
   });
@@ -155,10 +160,10 @@ function metrics(items) {
 }
 
 const homeModules = [
-  ["calc", "基础计算", "四则运算与估算", "peach", "×"],
+  ["calc", "基础计算", "四则与估算", "peach", "×"],
   ["analysis", "资料分析", "填空与实战", "blue", icon("chart")],
-  ["thinking", "思维训练", "找数与记忆", "lime", icon("target")],
-  ["reasoning", "数字推理", "数列与图形", "violet", "123"],
+  ["thinking", "思维训练", "记忆与益智", "lime", icon("target")],
+  ["reasoning", "数字推理", "十类数列", "violet", "123"],
 ];
 
 function moduleCard([key, name, detail, tone, symbol]) {
@@ -184,13 +189,14 @@ function home() {
       <time>${icon("calendar")}${dateFormat.format(new Date())}</time>
     </header>
     <div class="home-grid">
-    <section class="hero" aria-labelledby="hero-title">
+    <section class="hero${pending ? " hero-resume" : ""}" aria-labelledby="hero-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-inner">
         <div>
           <h2 id="hero-title">${pending ? "继续本组练习" : practiced ? `今天已练 ${number.format(practiced)} 题` : "今日练习"}</h2>
-          <p class="hero-copy">${pending ? `${pending.title} · ${pending.answered}/${pending.amount}` :
-            `${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}`}</p>
+          ${pending ? `<div class="hero-status"><p class="hero-copy">${pending.title}</p><span class="hero-count" aria-hidden="true">${pending.answered}/${pending.amount}</span></div>
+            <progress class="hero-progress" aria-label="本组已作答题数" value="${pending.answered}" max="${pending.amount}"></progress>` :
+            `<p class="hero-copy">${latest ? "上次练习" : "推荐练习"} · ${topics[suggested].name}</p>`}
         </div>
         <a class="hero-action primary" href="${pending ? "#round" : suggestedRoute[suggested] ?? trainLink(suggested)}">
           ${pending ? "继续作答" : latest ? "继续训练" : "开始训练"}${icon("arrow")}
@@ -201,7 +207,7 @@ function home() {
       <h2 id="quick-title">换算速练</h2>
       <div class="quick-links">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
         <span class="topic-mark ${topics[key].tone}" aria-hidden="true">${topics[key].mark}</span>
-        <span class="quick-copy"><strong>${topics[key].name}</strong><small>${topics[key].detail}</small></span>${icon("arrow")}
+        <span class="quick-copy"><strong>${topics[key].name}</strong><small>${key === "toFraction" ? "百分数 → 分数" : "分数 → 百分数"}</small></span>${icon("arrow")}
       </a>`).join("")}</div>
     </section>
     <section class="home-section home-modules" aria-labelledby="modules-title">
@@ -230,8 +236,8 @@ function mistakes() {
     </div>
     ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => `
       <li class="surface"><div><span class="record-label">${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次</span>
-        <h2>${escape(attempt.question.prompt)}</h2>
-        <p>上次错选 ${escape(attempt.selected)}<span class="inline-gap">正确答案 ${escape(attempt.question.answer)}</span></p></div>
+        <h2>${formatMathText(attempt.question.prompt, escape)}</h2>
+        <p>上次错选 ${formatMathText(attempt.selected, escape)}<span class="inline-gap">正确答案 ${formatMathText(attempt.question.answer, escape)}</span></p></div>
         <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a></li>`).join("")}</ul>`
       : mistakeFilter === "open"
         ? emptyState("book", "暂无待复习错题", "答错的题目会自动收录。", '<a class="secondary" href="#home">前往训练</a>')
@@ -241,11 +247,12 @@ function mistakes() {
 
 function activityChart(items, compact = false) {
   const activity = weekActivity(items);
-  const max = Math.max(1, ...activity.map(item => item.count));
+  const max = Math.max(...activity.map(item => item.count));
+  if (max === 0) return '<p class="activity-empty">这七天暂无答题记录</p>';
   return `<ol class="activity">${activity.map(({ date, count }, index) => `<li ${index === 6 ? 'aria-current="date"' : ""}>
     <span class="activity-count">${number.format(count)}<span class="sr-only"> 题</span></span>
     <span class="activity-track" aria-hidden="true"><span style="--bar: ${count / max * 100}%"></span></span>
-    <span class="${compact && index > 0 && index < 6 ? "sr-only" : ""}">${index === 6 ? "今天" : shortDate.format(date)}</span></li>`).join("")}</ol>`;
+    <span class="${compact && ![0, 3, 6].includes(index) ? "sr-only" : ""}">${index === 6 ? "今天" : shortDate.format(date)}</span></li>`).join("")}</ol>`;
 }
 
 function stats() {
@@ -258,7 +265,7 @@ function stats() {
     </section>
     <section class="surface stats-panel" aria-labelledby="topic-stats-title">
       <h2 id="topic-stats-title" class="panel-title">${icon("chart")}专项表现</h2>
-      <div class="table-wrap"><table><thead><tr><th scope="col">专项</th><th scope="col">答题</th><th scope="col">正确率</th><th scope="col">平均用时</th></tr></thead>
+      <div class="table-wrap"><table class="topic-stats"><thead><tr><th scope="col">专项</th><th scope="col">答题数</th><th scope="col">正确率</th><th scope="col">平均用时</th></tr></thead>
       <tbody>${Object.entries(topics).map(([key, topic]) => {
         const result = summarize(attempts.filter(item => item.question.topic === key));
         return `<tr><th scope="row">${topic.name}</th><td>${number.format(result.total)}</td>
@@ -303,7 +310,7 @@ function cloudSettings() {
         <button class="secondary" type="submit"${disabled}>保存密码</button>
       </form>
       <p id="password-status" role="status">${escape(passwordMessage)}</p>
-    </details>` : `<p>登录后会合并本机和云端已完成的练习记录。离线练习会先保存在本机。</p>
+    </details>` : `<p>用同一邮箱登录各台设备，合并已完成的练习记录。</p>
     <form class="sync-login sync-password" data-sync-form="password">
       <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
       <label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label>
@@ -324,16 +331,25 @@ function cloudSettings() {
 
 function settings() {
   const hand = layout.dataset.answerHand ?? "right";
+  const size = layout.dataset.readingSize ?? "standard";
   return `${heading("设置")}
     <div class="settings-grid">
     ${cloudSettings()}
     <section class="surface settings-panel hand-settings" aria-labelledby="hand-title">
-      <h2 id="hand-title" class="panel-title">${icon("focus")}答题布局</h2>
-      <p>左右手模式会调整编辑键和宽屏答题区的位置。「上下」把题目放在上方，答题区靠近屏幕底部。</p>
-      <div class="settings-actions"><div class="segmented" role="group" aria-label="答题布局">
-        ${Object.entries(answerLayouts).map(([value, label]) => `<button type="button" data-action="answer-hand"
-          data-value="${value}" aria-pressed="${hand === value}">${label}</button>`).join("")}
-      </div></div>
+      <h2 id="hand-title" class="panel-title">${icon("focus")}显示与答题</h2>
+      <div class="display-settings">
+        <fieldset class="preference-group"><legend>答题布局</legend>
+          <div class="segmented" role="group" aria-label="答题布局">
+          ${Object.entries(answerLayouts).map(([value, label]) => `<button type="button" data-action="answer-hand"
+            data-value="${value}" aria-pressed="${hand === value}">${label}</button>`).join("")}</div>
+        </fieldset>
+        <fieldset class="preference-group"><legend>阅读字号</legend>
+          <div class="segmented reading-size" role="group" aria-label="阅读字号">
+          ${Object.entries(readingSizes).map(([value, label]) => `<button type="button" data-action="reading-size"
+            data-value="${value}" aria-pressed="${size === value}">${label}</button>`).join("")}</div>
+        </fieldset>
+      </div>
+      <p class="display-note">调整本机题目、材料和解析的大小。</p>
     </section>
     <section class="surface settings-panel" aria-labelledby="version-title">
       <div class="version-heading">
@@ -408,10 +424,10 @@ function training() {
         <p>${escape(question.instruction)}</p><span class="question-timer">${icon("clock")}<span id="timer" aria-label="答题计时">${time(answered ? elapsed : activeElapsed())}</span></span>
       </div>
       <h1 id="question-title" class="${wordProblem ? "word-problem" : "equation"}" tabindex="-1">
-        ${conversion ? conversionNotation(question.prompt) : escape(question.prompt)}</h1>
+        ${conversion ? conversionNotation(question.prompt) : wordProblem ? formatMathText(question.prompt, escape) : formatFormula(question.prompt, escape)}</h1>
       ${answered ? `<div class="feedback ${hit ? "success" : "failure"}">
         <div role="status"><strong>${hit ? "回答正确" : "回答错误"} · ${time(elapsed)}</strong>
-        <p>${escape(question.explanation)}</p></div>
+        <p>${formatMathText(question.explanation, escape)}</p></div>
       </div>` : ""}
       ${material(question.data)}
       </div>
@@ -618,13 +634,15 @@ view.addEventListener("click", event => {
       view.querySelector(".focus-toggle")?.focus();
       break;
     case "next": next(); break;
-    case "answer-hand": {
-      const hand = button.dataset.value;
-      if (!Object.hasOwn(answerLayouts, hand)) break;
-      layout.dataset.answerHand = hand;
-      try { localStorage.setItem(answerHandKey, hand); }
-      catch { /* The layout remains active in this tab. */ }
-      for (const option of view.querySelectorAll('[data-action="answer-hand"]')) {
+    case "answer-hand":
+    case "reading-size": {
+      const hand = button.dataset.action === "answer-hand";
+      const value = button.dataset.value;
+      if (!Object.hasOwn(hand ? answerLayouts : readingSizes, value)) break;
+      layout.dataset[hand ? "answerHand" : "readingSize"] = value;
+      try { localStorage.setItem(hand ? answerHandKey : readingSizeKey, value); }
+      catch { /* The display preference remains active in this tab. */ }
+      for (const option of view.querySelectorAll(`[data-action="${button.dataset.action}"]`)) {
         option.setAttribute("aria-pressed", option === button ? "true" : "false");
       }
       break;
@@ -842,8 +860,10 @@ async function enableOffline() {
     };
     workers.addEventListener("controllerchange", compareVersion);
     notice.querySelector("button").addEventListener("click", () => {
-      const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run"].includes(route().page);
-      if (!practice || window.confirm("刷新会结束当前练习。现在刷新？")) applyUpdate(false);
+      const page = route().page;
+      const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run"].includes(page);
+      const prompt = page === "one-table" ? "一表通算的输入会保留在当前标签页。现在刷新？" : "刷新会结束当前练习。现在刷新？";
+      if (!practice || window.confirm(prompt)) applyUpdate(false);
     });
     const registration = await workers.register("./sw.js", { updateViaCache: "none" });
     let lastCheck = 0;
