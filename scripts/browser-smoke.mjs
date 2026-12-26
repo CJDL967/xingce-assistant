@@ -292,6 +292,9 @@ try {
     await writeFile(process.env.XINGCE_PHONE_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
   assert.deepEqual(homeEntries, Array(6).fill(true), "小屏首页的六个训练入口都位于首屏底栏上方");
+  const fontSize = selector => js(`getComputedStyle(${q(selector)}).fontSize`);
+  assert.equal(await fontSize(".quick-panel h2"), await fontSize("#modules-title"));
+  assert.equal(await fontSize(".quick-copy strong"), await fontSize(".topic-copy strong"));
   await js('document.documentElement.style.fontSize = "200%"');
   for (const hash of ["home", "stats", "settings"]) {
     await page(hash);
@@ -972,6 +975,8 @@ try {
   await call("Emulation.setDeviceMetricsOverride", tabletPortrait);
   await page("settings");
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
+  assert.equal(await fontSize("#hand-title"), await fontSize("#version-title"));
+  assert.equal(await fontSize(".sync-login label > span"), await fontSize(".settings-actions .secondary"));
   const email = await box('[data-sync-form="password"] [name="email"]');
   const password = await box('[data-sync-form="password"] [name="password"]');
   const login = await box('[data-sync-form="password"] button');
