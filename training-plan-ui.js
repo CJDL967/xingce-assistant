@@ -14,26 +14,35 @@ const initialItem = () => ({ elapsed: 0, marked: false, skipped: false });
 const totalTime = run => run.mode === "mixed" ? run.finished - run.started :
   run.entries.reduce((sum, entry) => sum + entry.elapsed, 0);
 
-function readDraft() {
+function validDraft(round) {
+  return Object.hasOwn(trainingModes, round?.mode) && Object.hasOwn(trainingLevels, round.level) &&
+    Object.hasOwn(trainingLengths, round.minutes) && round.questions?.length === trainingLengths[round.minutes] &&
+    round.items?.length === round.questions.length && round.questions[round.index] && Number.isFinite(round.started) &&
+    (round.mode === "daily" ? round.deadline === undefined : Number.isFinite(round.deadline)) &&
+    typeof round.id === "string";
+}
+
+function readDrafts() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey));
-    if (saved?.version !== 1) return;
-    const { round } = saved;
-    if (Object.hasOwn(trainingModes, round?.mode) && Object.hasOwn(trainingLevels, round.level) &&
-        Object.hasOwn(trainingLengths, round.minutes) && round.questions?.length === trainingLengths[round.minutes] &&
-        round.items?.length === round.questions.length && round.questions[round.index] && Number.isFinite(round.started) &&
-        (round.mode === "daily" ? round.deadline === undefined : Number.isFinite(round.deadline)) &&
-        typeof round.id === "string") return round;
+    if (saved?.version === 1 && validDraft(saved.round)) return { [saved.round.mode]: saved.round };
+    if (saved?.version === 2) {
+      return Object.fromEntries(Object.keys(trainingModes)
+        .filter(mode => validDraft(saved.drafts?.[mode]) && saved.drafts[mode].mode === mode)
+        .map(mode => [mode, saved.drafts[mode]]));
+    }
   } catch { /* Storage is optional until a practice run is submitted. */ }
+  return {};
 }
 
 export function createTrainingPlan({ view, escape, time, icon, heading, openModal, material, notify, render, attempts, changed }) {
-  let round = readDraft();
+  const drafts = readDrafts();
+  let round;
   let active = false;
   let opened = 0;
-  let saving = false;
+  const saving = new Set();
   let ticker;
-  let pendingResult;
+  const pendingResults = {};
   const settings = { daily: { minutes: 10, level: "normal" }, mixed: { minutes: 5, level: "normal" } };
   const format = text => formatMathText(text, escape);
   const summaryTime = milliseconds => {
@@ -42,7 +51,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   };
 
   function checkpoint() {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({ version: 1, round })); }
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ version: 2, drafts })); }
     catch { /* Keep the active run in memory when session storage is unavailable. */ }
   }
 
@@ -55,17 +64,12 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     checkpoint();
   }
 
-  function draftResult() {
-    const entries = roundEntries(round);
-    return { ...entries[0].run, entries };
-  }
-
   function configure(mode) {
     const daily = mode === "daily";
     const mine = practiceRuns(attempts(), mode);
     const current = settings[mode];
     const { finished, focus } = daily ? dailyRecommendation(attempts()) : {};
-    const underway = round?.mode === mode;
+    const underway = drafts[mode];
     return `${heading(trainingModes[mode], daily ? "按近期正确率和用时安排练习，可随时暂停。" :
       "百化分、分化百、四则速算与资料计算混合出题。计时开始后，到时自动交卷。", "home")}
       <section class="surface plan-panel">
@@ -81,7 +85,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
             ${Object.entries(trainingLevels).map(([value, label]) =>
               `<option value="${value}" ${value === current.level ? "selected" : ""}>${label}</option>`).join("")}</select></label>`}
           <div class="action-row">
-            ${underway ? '<a class="primary" href="#plan-run">继续本组</a>' : ""}
+            ${underway ? `<a class="primary" href="#plan-run/${mode}">${underway.finished === undefined ? "继续本组" : "查看交卷状态"}</a>` : ""}
             <button class="${underway ? "secondary" : "primary"}" type="submit">${underway ? "开始新一组" : "开始训练"} ${icon("arrow")}</button>
           </div>
         </form>
@@ -100,11 +104,12 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     try {
       const questions = planQuestions(mode, minutes, level, attempts());
       const started = Date.now();
-      round = { id: crypto.randomUUID(), mode, minutes, level, started,
+      drafts[mode] = { id: crypto.randomUUID(), mode, minutes, level, started,
         ...(mode === "mixed" ? { deadline: started + minutes * 60_000 } : {}),
         questions, items: questions.map(initialItem), index: 0 };
       checkpoint();
-      location.hash = "plan-run";
+      watchDeadline();
+      location.hash = `plan-run/${mode}`;
     } catch (error) { notify(error.message); }
   }
 
@@ -112,8 +117,8 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     if (!round) return `${heading("继续练习", undefined, "home")}<p>暂无未提交的练习。</p>`;
     if (round.finished !== undefined) {
       return `${heading(trainingModes[round.mode], undefined, round.mode)}
-        <div class="surface plan-panel"><p role="status">${saving ? "正在保存结果…" : "本组已交卷，等待保存。"}</p>
-          ${saving ? "" : button("retry", "重试保存", "primary")}</div>`;
+        <div class="surface plan-panel"><p role="status">${saving.has(round.id) ? "正在保存结果…" : "本组已交卷，等待保存。"}</p>
+          ${saving.has(round.id) ? "" : button("retry", "重试保存", "primary")}</div>`;
     }
     const { index, questions, items, mode, deadline } = round;
     const question = questions[index];
@@ -124,34 +129,37 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     const controls = numeric ? `<input id="plan-answer" class="numeric-answer" type="text" inputmode="none" autocomplete="off"
       aria-label="输入答案" enterkeyhint="done" maxlength="20" value="${escape(item.draft ?? item.answer ?? "")}" placeholder="输入答案">
       <div class="plan-keypad" aria-label="数字键盘" role="group">${digits.map(key =>
-        button("digit", String(key), "number-key", `data-value="${key}"${key === "⌫" ? ' aria-label="退格"' : ""}`)).join("")}
-        ${button("save", "确定", "primary")}</div>` :
+        button("digit", String(key), "number-key", `data-value="${key}"${key === "⌫" ? ' aria-label="退格"' : ""}`)).join("")}</div>` :
       `<div class="answers" aria-label="答案选项" role="group">${question.options.map((choice, position) =>
         button("select", `<span class="answer-key">${"ABCD"[position]}</span><strong>${format(choice)}</strong>`,
           `answer${choice === item.answer ? " selected" : ""}`, `data-value="${position}" aria-pressed="${choice === item.answer}"`)).join("")}</div>`;
+    const last = index === questions.length - 1;
+    const confirmed = item.answer !== undefined && (item.draft ?? item.answer) === item.answer;
+    const advance = numeric && !confirmed ? button("save", "确定", "primary plan-primary") :
+      button("next", last && confirmed ? "已作答" : "下一题", "primary plan-primary", !confirmed || last ? "disabled" : "");
     return `<div class="training fit-training thumb-training plan-training">
       <header class="glass training-toolbar">
         <a class="tool-button" href="#${mode}">${icon("left")} ${mode === "mixed" ? "返回" : "暂停"}</a>
-        <div class="training-title"><strong>${trainingModes[mode]}</strong><span>第 ${index + 1}/${questions.length} 题 · 已答 ${filled}</span></div>
-        ${deadline === undefined ? "<span></span>" :
-          `<span class="run-timer" id="plan-clock" aria-label="剩余时间">${summaryTime(deadline - Date.now())}</span>`}
+        <div class="training-title"><strong class="sr-only">${trainingModes[mode]}</strong><span>第 ${index + 1}/${questions.length} 题 · 已答 ${filled}</span>
+          ${deadline === undefined ? "" : `<span class="run-timer" id="plan-clock" aria-label="剩余时间">${summaryTime(deadline - Date.now())}</span>`}</div>
+        ${button("finish", "交卷", "tool-button plan-turn-in", 'aria-haspopup="dialog"')}
       </header>
       <section class="surface fit-stage drill">
         <div class="round-reading" role="region" aria-label="题目" tabindex="0">
           <p class="question-meta">${escape(questionType(question))} · ${escape(question.instruction)}</p>
-          ${material(question.data)}
           <h1 class="word-problem" tabindex="-1">${format(question.prompt)}</h1>
+          ${material(question.data)}
           ${question.initial ? `<p class="muted">答案示例 ${escape(question.initial)}…</p>` : ""}
         </div>
         <div class="answer-dock plan-dock">
           ${controls}<p role="alert" class="form-error" id="plan-error"></p>
           <div class="plan-actions">
             ${button("previous", "上一题", "secondary", index === 0 ? "disabled" : "")}
-            ${button("skip", item.answer === undefined ? "跳过" : "下一题", "secondary", index === questions.length - 1 && item.answer !== undefined ? "disabled" : "")}
+            ${button("skip", "跳过", "secondary", item.answer !== undefined ? "disabled" : "")}
             ${button("mark", "标记", "secondary", `aria-pressed="${item.marked}"`)}
             ${button("sheet", "答题卡")}
-            ${button("finish", "交卷", "primary")}
           </div>
+          ${advance}
         </div>
       </section></div>`;
   }
@@ -160,33 +168,67 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     let decoded;
     try { decoded = decodeURIComponent(id); } catch { return heading("找不到练习结果", undefined, "home"); }
     const run = practiceRuns(attempts()).find(run => run.id === decoded && Object.hasOwn(trainingModes, run.mode)) ??
-      (pendingResult?.id === decoded ? pendingResult : undefined);
+      Object.values(pendingResults).find(item => item.id === decoded);
     if (!run) return heading("练习结果", "正在读取记录，或该组记录已不存在。", "home");
     const counts = { correct: 0, wrong: 0, skipped: 0, unanswered: 0 };
     for (const entry of run.entries) counts[entryOutcome(entry)]++;
     const labels = { ...outcomes, unanswered: run.expired ? "没来得及做" : "未作答" };
-    return `${heading(`${trainingModes[run.mode]}结果`, `${escape(run.settings)} · ${run.expired ? "到时自动交卷" : "已交卷"} · ${time(totalTime(run))}`, run.mode)}
-      <dl class="surface plan-results">${Object.entries(labels).map(([key, label]) =>
-        `<div><dt>${label}</dt><dd>${counts[key]}</dd></div>`).join("")}</dl>
-      <section class="surface plan-panel"><h2>逐题用时</h2><ol class="plan-review">
+    const summaryLabels = { ...labels, skipped: "跳过", unanswered: run.expired ? "来不及" : "未作答" };
+    const answered = counts.correct + counts.wrong;
+    const maxElapsed = Math.max(1, ...run.entries.map(entry => entry.elapsed));
+    return `${heading(run.mode === "mixed" ? "限时计算结果" : "今日训练结果",
+      `${escape(run.settings)} · ${run.expired ? "到时自动交卷" : "已交卷"} · ${time(totalTime(run))}`, run.mode)}
+      <section class="surface plan-summary" aria-label="本组成绩">
+        <div class="plan-summary-heading"><p>已答 <strong>${answered}</strong><span> / ${run.amount} 题</span></p>
+          <p class="plan-summary-accuracy"><span>已答正确率</span> <strong>${accuracy(answered ? counts.correct / answered : null)}</strong></p></div>
+        <div class="plan-distribution" aria-hidden="true">${Object.keys(labels).filter(key => counts[key]).map(key =>
+          `<span class="outcome-${key}" style="--share:${counts[key]}"></span>`).join("")}</div>
+        <dl class="plan-results">${Object.entries(summaryLabels).map(([key, label]) =>
+          `<div class="outcome-${key}"><dt>${label}</dt><dd>${counts[key]}</dd></div>`).join("")}</dl>
+      </section>
+      <section class="surface plan-panel"><h2>逐题复盘</h2>
+        <div class="plan-review-toolbar">
+          <label class="field"><span>筛选结果</span><select data-plan-review="filter">
+            <option value="">全部题目</option><option value="wrong">只看错题</option>
+            <option value="skipped">只看跳过</option><option value="unanswered">只看未作答</option>
+          </select></label>
+          <label class="field"><span>排序</span><select data-plan-review="order">
+            <option value="position">按题号</option><option value="elapsed">耗时从长到短</option>
+          </select></label>
+        </div><p class="plan-review-empty muted" role="status" hidden>没有符合筛选条件的题目。</p><ol class="plan-review">
         ${run.entries.map(entry => {
           const state = entryOutcome(entry);
           const question = entry.question;
-          return `<li><details><summary><span>${entry.run.position}. ${escape(questionType(question))}${entry.run.marked ? " · 已标记" : ""}</span>
-            <span class="plan-outcome ${state}">${labels[state]}</span><span>${time(entry.elapsed)}</span></summary>
-            ${material(question.data)}<p>${format(question.prompt)}</p>
-            ${question.options ? `<p>选项 ${question.options.map(format).join("、")}</p>` : ""}
-            <p>你的答案 ${entry.selected === null ? "—" : format(entry.selected)}　正确答案 ${format(question.answer)}</p>
-            <p>${format(question.explanation)}</p></details></li>`;
+          return `<li data-outcome="${state}" data-elapsed="${entry.elapsed}" data-position="${entry.run.position}"><details>
+            <summary><span class="plan-review-topic"><span class="plan-review-number">${entry.run.position}</span>
+              <span>${escape(questionType(question))}${entry.run.marked ? ' <small class="plan-review-mark">已标记</small>' : ""}</span></span>
+            <span class="plan-outcome ${state}">${labels[state]}</span>
+            <span class="plan-review-time">${time(entry.elapsed)}<span aria-hidden="true" style="--relative-time:${entry.elapsed / maxElapsed * 100}%"></span></span>
+            <span class="plan-review-chevron" aria-hidden="true"></span></summary>
+            <div class="plan-review-body">${material(question.data)}<p>${format(question.prompt)}</p>
+              ${question.options ? `<p class="muted">选项 ${question.options.map(format).join("、")}</p>` : ""}
+              <dl class="plan-answer-pair"><div><dt>你的答案</dt><dd>${entry.selected === null ? "—" : format(entry.selected)}</dd></div>
+                <div><dt>正确答案</dt><dd>${format(question.answer)}</dd></div></dl>
+              <p>${format(question.explanation)}</p></div></details></li>`;
         }).join("")}
       </ol></section>`;
   }
 
   function monitor() {
-    if (!round || round.finished !== undefined) return;
-    const clock = view.querySelector("#plan-clock");
-    if (clock) clock.textContent = summaryTime(round.deadline - Date.now());
-    if (round.deadline !== undefined && Date.now() >= round.deadline) settle(true);
+    const timed = drafts.mixed;
+    if (!timed || timed.finished !== undefined) return;
+    const now = Date.now();
+    const clock = active && round === timed && view.querySelector("#plan-clock");
+    if (clock) clock.textContent = summaryTime(timed.deadline - now);
+    if (now >= timed.deadline) settle(true, timed);
+  }
+
+  function watchDeadline() {
+    clearInterval(ticker);
+    if (drafts.mixed?.deadline && drafts.mixed.finished === undefined) {
+      ticker = setInterval(monitor, 200);
+      queueMicrotask(monitor);
+    }
   }
 
   function resumeTiming() {
@@ -216,33 +258,34 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     finishQuestion();
   }
 
-  async function settle(expired = false) {
-    if (!round || saving) return;
-    if (round.finished === undefined) {
+  async function settle(expired = false, state = round) {
+    if (!state || saving.has(state.id)) return;
+    if (state.finished === undefined) {
       const now = Date.now();
-      capture(now);
-      round.finished = Math.min(now, round.deadline ?? now);
-      round.expired = expired || round.deadline !== undefined && now >= round.deadline;
+      if (round === state) capture(now);
+      state.finished = Math.min(now, state.deadline ?? now);
+      state.expired = expired || state.deadline !== undefined && now >= state.deadline;
       checkpoint();
     }
-    saving = true;
-    clearInterval(ticker);
-    if (active) render();
-    const completed = draftResult();
+    saving.add(state.id);
+    watchDeadline();
+    if (active && round === state) render();
+    const entries = roundEntries(state);
+    const completed = { ...entries[0].run, entries };
     try {
       await storeAttempts(completed.entries);
     } catch {
-      saving = false;
-      if (active) render();
+      saving.delete(state.id);
+      if (active && round === state) render();
       notify("暂时无法保存练习。可以重试，当前答案还在。");
       return;
     }
-    pendingResult = completed;
-    round = undefined;
+    pendingResults[completed.mode] = completed;
+    if (drafts[state.mode] === state) delete drafts[state.mode];
     checkpoint();
-    saving = false;
     await changed();
-    if (active) location.hash = `plan-result/${encodeURIComponent(completed.id)}`;
+    saving.delete(state.id);
+    if (active && round === state) location.hash = `plan-result/${encodeURIComponent(completed.id)}`;
     else if (location.hash === `#${completed.mode}` || location.hash === "#home") render();
   }
 
@@ -266,26 +309,49 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   }
 
   view.addEventListener("change", event => {
+    if (event.target.matches("[data-plan-review]")) {
+      const filter = view.querySelector('[data-plan-review="filter"]').value;
+      const byTime = view.querySelector('[data-plan-review="order"]').value === "elapsed";
+      const list = view.querySelector(".plan-review");
+      const items = [...list.children].sort((a, b) =>
+        (byTime ? Number(b.dataset.elapsed) - Number(a.dataset.elapsed) : 0) ||
+        Number(a.dataset.position) - Number(b.dataset.position));
+      for (const item of items) item.hidden = Boolean(filter && item.dataset.outcome !== filter);
+      list.append(...items);
+      view.querySelector(".plan-review-empty").hidden = items.some(item => !item.hidden);
+      return;
+    }
     const form = event.target.closest("[data-plan-form]");
     if (!form) return;
     settings[form.dataset.mode] = { minutes: Number(form.elements.minutes.value), level: form.elements.level?.value ?? "normal" };
   });
 
+  function requestStart(mode) {
+    const { minutes, level } = settings[mode];
+    const underway = drafts[mode];
+    if (!underway) return start(mode, minutes, level);
+    const modal = openModal("plan-replace", "开始新的一组？", `<p>当前未完成的练习会被替换。</p><div class="action-row">
+      ${button("close", "取消")}${button("new", "开始训练", "primary", `data-value="${mode}"`)}</div>`);
+    if (saving.has(underway.id)) modal.querySelector('[data-plan-action="new"]').disabled = true;
+  }
+
   view.addEventListener("submit", event => {
     const form = event.target.closest("[data-plan-form]");
     if (!form) return;
     event.preventDefault();
-    const mode = form.dataset.mode;
-    const { minutes, level } = settings[mode];
-    if (!round) return start(mode, minutes, level);
-    const modal = openModal("plan-replace", "开始新的一组？", `<p>当前未完成的练习会被替换。</p><div class="action-row">
-      ${button("close", "取消")}${button("new", "开始训练", "primary", `data-value="${mode}"`)}</div>`);
-    if (saving) modal.querySelector('[data-plan-action="new"]').disabled = true;
+    requestStart(form.dataset.mode);
   });
 
   view.addEventListener("input", event => {
     if (event.target.id !== "plan-answer" || !round) return;
-    round.items[round.index].draft = event.target.value;
+    const item = round.items[round.index];
+    item.draft = event.target.value;
+    const confirmed = item.answer !== undefined && item.draft === item.answer;
+    const last = round.index === round.questions.length - 1;
+    const primary = view.querySelector(".plan-primary");
+    primary.dataset.planAction = confirmed ? "next" : "save";
+    primary.textContent = confirmed ? last ? "已作答" : "下一题" : "确定";
+    primary.disabled = confirmed && last;
     view.querySelector("#plan-error").textContent = "";
     checkpoint();
   });
@@ -293,20 +359,21 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   view.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.target.id !== "plan-answer") return;
     event.preventDefault();
-    view.querySelector('[data-plan-action="save"]')?.click();
+    view.querySelector(".plan-primary")?.click();
   });
 
   view.addEventListener("click", event => {
     const control = event.target.closest("[data-plan-action]");
-    if (!control || !round) return;
+    if (!control) return;
     const { planAction, value } = control.dataset;
+    if (planAction === "daily-start") return requestStart("daily");
     if (planAction === "close") return control.closest("dialog").close();
     if (planAction === "new") {
-      if (saving) return;
+      if (saving.has(drafts[value]?.id)) return;
       control.closest("dialog").close();
       return start(value, settings[value].minutes, settings[value].level);
     }
-    if (!active || saving) return;
+    if (!active || !round || saving.has(round.id)) return;
     if (round.finished !== undefined && planAction !== "retry") return;
     if (round.finished === undefined && round.deadline !== undefined && Date.now() >= round.deadline) return settle(true);
     const item = round.items[round.index];
@@ -319,6 +386,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
       return jump(Number(value));
     }
     if (planAction === "previous") return jump(round.index - 1);
+    if (planAction === "next") return jump(round.index + 1);
     if (planAction === "skip") {
       if (item.answer === undefined) item.skipped = true;
       if (round.index === round.questions.length - 1) {
@@ -355,25 +423,30 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) capture();
     else resumeTiming();
-    if (active) monitor();
+    monitor();
   });
   window.addEventListener("pagehide", () => capture());
 
+  watchDeadline();
+
   return {
-    hasDraft: () => Boolean(round),
-    leave(next) {
-      if (!active || next === "plan-run") return;
+    pendingRounds: () => Object.values(drafts).map(state => ({
+      href: `#plan-run/${state.mode}`, title: trainingModes[state.mode],
+      amount: state.questions.length, answered: state.items.filter(item => item.answer !== undefined).length,
+      submitted: state.finished !== undefined,
+    })),
+    leave(next, key) {
+      if (!active || next === "plan-run" && (!key || key === round?.mode)) return;
       capture();
       active = false;
-      if (!round?.deadline) clearInterval(ticker);
+      round = undefined;
     },
     render(page, key) {
       if (page === "plan-run") {
-        clearInterval(ticker);
+        const selected = key ? Object.hasOwn(drafts, key) && drafts[key] : round ?? Object.values(drafts)[0];
+        round = selected;
         active = true;
-        ticker = setInterval(monitor, 200);
         if (round?.finished === undefined && !opened) resumeTiming();
-        if (round && round.finished === undefined && round.deadline !== undefined && Date.now() >= round.deadline) queueMicrotask(monitor);
         return questionScreen();
       }
       if (page === "plan-result") return result(key);

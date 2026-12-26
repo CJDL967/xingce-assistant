@@ -351,11 +351,11 @@ export function createCloudSync(project, onStatus, onMerge) {
     if (!token || !active(expected)) return;
     const accountKey = `progress:${origin}:${session.user.id}`;
     const checkpoint = await syncState(accountKey);
-    // Older clients advanced past mixed rounds whose result format they did not recognize.
-    let cursor = checkpoint?.attemptFormat === 2 ? checkpoint.cursor : 0;
+    // Replay records that an older client may have skipped before it supported their format.
+    let cursor = checkpoint?.recordFormat === 4 ? checkpoint.cursor : 0;
     const known = new Set(checkpoint?.known);
     const preferences = new Map(checkpoint?.preferences);
-    const saveProgress = () => saveSyncState(accountKey, { attemptFormat: 2, cursor, known: [...known], preferences: [...preferences] });
+    const saveProgress = () => saveSyncState(accountKey, { recordFormat: 4, cursor, known: [...known], preferences: [...preferences] });
     let merged = false;
 
     try {

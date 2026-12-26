@@ -235,14 +235,30 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   const resultHash = await js("location.hash");
   const mixedRows = () => [...fixture.records.values()].filter(row => row.body?.run?.mode === "mixed");
   assert.equal(mixedRows().length, 0);
+  await js(`import("./activities.js").then(({ storeActivities }) => storeActivities([{
+    id: "offline-nback", game: "nback", mode: "4", elapsed: 52800, at: Date.now(),
+    score: 15, total: 24, wrong: 1, missed: 8, passed: false,
+    settings: { depth: 4, amount: 24, interval: 1400 },
+  }, {
+    id: "offline-span", game: "span", mode: "reverse", elapsed: 43200, at: Date.now(),
+    score: 6, total: 8, passed: true, settings: { mode: "reverse", amount: 8, digits: 6, interval: 700 },
+  }]))`);
   await js('location.hash = "#settings"');
-  await status("待同步 8 项");
+  await status("待同步 10 项");
   await network(false);
   await until(() => mixedRows().length === 8, "限时练习离线记录补传");
   await status("待同步 0 项");
   assert.equal(mixedRows().filter(row => row.body.omitted === "skipped").length, 1);
   assert.equal(mixedRows().filter(row => row.body.omitted === "unanswered").length, 6);
   await navigate(0);
+  await until(async () => (await games()).includes("offline-nback"), "另一端拉取 N 步回溯成绩");
+  await until(async () => (await games()).includes("offline-span"), "另一端拉取数字广度成绩");
+  assert.deepEqual(await js(`import("./activities.js").then(async api => {
+    const records = await api.readActivities();
+    const back = records.find(entry => entry.id === "offline-nback");
+    const span = records.find(entry => entry.id === "offline-span");
+    return [back.score, back.wrong, back.missed, back.settings.interval, span.settings.digits, span.mode];
+  })`), [15, 1, 8, 1400, 6, "reverse"]);
   await js(`location.hash = ${JSON.stringify(resultHash)}`);
   await exist(".plan-results");
   assert.equal(await js('document.querySelectorAll(".plan-review summary").length'), 8);

@@ -1,10 +1,77 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reasoningSet, reasoningTypes } from "../reasoning.js";
-import { combine, compareGuess, fraction, memoryHit, operations, puzzle24, rollingHit, rotateClockwise,
-  rotationQuestion, secretDigits, solution24, stroopQuestion, sudoku, sudokuSolutions, tiles, validGuess } from "../mind-model.js";
+import { combine, compareGuess, fraction, memoryHit, mentalQuestion, nBackSequence, nBackTrials, operations, puzzle24, rollingHit, rotateClockwise,
+  rotationQuestion, secretDigits, solution24, spanQuestion, spotQuestion, stroopQuestion, sudoku, sudokuSolutions, tiles, validGuess } from "../mind-model.js";
+import { checkMindSettings, mindFields, modeForSettings } from "../mind-settings.js";
 import { bestTimes, validActivity } from "../activities.js";
 import { decodeBackup, serializeBackup } from "../learning.js";
+
+test("N 步回溯在三个难度生成准确的相同与不同题，计分明细可备份", () => {
+  for (const steps of [1, 2, 3, 4]) {
+    const sequence = nBackSequence(steps, random(steps));
+    assert.equal(sequence.length, nBackTrials + steps);
+    assert.ok(sequence.slice(0, steps).every(item => item.match === null));
+    let matches = 0;
+    for (let index = steps; index < sequence.length; index++) {
+      const { digit, match } = sequence[index];
+      assert.ok(Number.isInteger(digit) && digit >= 0 && digit <= 9);
+      assert.equal(match, digit === sequence[index - steps].digit);
+      matches += Number(match);
+    }
+    assert.equal(matches, 6);
+  }
+  assert.throws(() => nBackSequence(5), /1–4/);
+  assert.equal(nBackSequence(4, random(1), 60).length, 64);
+  const result = { id: "n-back", game: "nback", mode: "2", elapsed: 52800, at: 100000,
+    score: 12, total: 18, wrong: 4, missed: 2, passed: false };
+  assert.equal(validActivity(result), true);
+  assert.equal(validActivity({ ...result, missed: 3 }), false);
+  assert.deepEqual(decodeBackup(serializeBackup([], [result])).activities, [result]);
+});
+
+test("思维自定义设置按项目校验，旧成绩和带配置的成绩均可备份", () => {
+  for (const game of Object.keys(mindFields)) {
+    const { values } = checkMindSettings(game);
+    assert.ok(values, game);
+  }
+  assert.equal(checkMindSettings("rolling", { seconds: "15", size: "5" }).values.seconds, 15);
+  assert.ok(checkMindSettings("rolling", { seconds: "14" }).error);
+  assert.ok(checkMindSettings("flash", { interval: "350" }).error);
+  assert.ok(checkMindSettings("guess", { digits: "" }).error);
+  const { values } = checkMindSettings("nback", { amount: "6", depth: "4", interval: "1000" });
+  const entry = { id: "custom", game: "nback", mode: modeForSettings("nback", values), settings: values,
+    at: 1, elapsed: 100, score: 4, total: 6, wrong: 1, missed: 1, passed: false };
+  assert.equal(validActivity(entry), true);
+  assert.equal(validActivity({ ...entry, mode: "2" }), false);
+  assert.equal(validActivity({ ...entry, settings: { ...values, interval: 0 } }), false);
+  assert.deepEqual(decodeBackup(serializeBackup([], [entry])).activities, [entry]);
+});
+
+test("按自定义参数生成数字广度、心算、找差、猜数、数独和旋转", () => {
+  const rng = random(72);
+  const span = spanQuestion(() => 0, 12, true);
+  assert.equal(span.answer, "000000000000");
+  const reversed = spanQuestion(rng, 9, true);
+  assert.equal(reversed.answer, [...reversed.numbers].reverse().join(""));
+  const mental = mentalQuestion(rng, 10);
+  assert.equal(mental.numbers.length, 10);
+  assert.equal(mental.answer, mental.numbers.reduce((sum, value) => sum + value, 0));
+  const text = spotQuestion(rng, 7, 3);
+  assert.equal(text.cells.length, 21);
+  assert.equal(text.cells.filter(item => item === text.cells[text.answer]).length, 1);
+  assert.equal(validGuess(secretDigits(rng, 6), 6), true);
+  assert.deepEqual(compareGuess("012345", "543210"), { a: 0, b: 6 });
+  for (const clues of [6, 7, 10]) {
+    for (let index = 0; index < 30; index++) {
+      const { givens } = sudoku(rng, clues);
+      assert.equal(givens.filter(Boolean).length, clues);
+      assert.equal(sudokuSolutions(givens), 1);
+    }
+  }
+  const rotation = rotationQuestion(rng, 270);
+  assert.deepEqual(rotation.answer, rotateClockwise(rotateClockwise(rotateClockwise(rotation.shape))));
+});
 
 function random(seed) {
   return () => {

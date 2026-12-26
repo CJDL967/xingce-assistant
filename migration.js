@@ -397,17 +397,16 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const practical = mode === "practical" && !review;
     const answered = choice !== undefined;
     const numeric = question.input === "numeric";
-    const compactFeedback = numeric && answered && !advancesAutomatically(question, choice);
     const nextLabel = review ? "返回错题本" : settings.questions.length === index + 1 ? "查看结果" : "下一题";
     return `<div class="training migrated-training configured-round fit-training thumb-training"><header class="training-toolbar glass">
       ${link(review ? "mistakes" : mode, `${icon("left")}${review ? "返回" : "暂停"}`, "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
-      <span>${index + 1} / ${settings.questions.length}${practical ? ` · ${difficultyLabels[settings.difficulty]}` : ""}</span></div>
+      <span>${index + 1} / ${settings.questions.length}</span><span class="run-timer">${timerText()}</span></div>
       <div class="workspace-controls">${btn("ink", "草稿", "tool-button workspace-pen", `aria-pressed="${round.ink}"`)}
       ${btn("tools", "工具", "tool-button focus-toggle", 'aria-haspopup="dialog"')}</div></header>
       ${review ? "" : `<progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${settings.questions.length}"></progress>`}
       <section class="surface drill fit-stage">
       <div class="round-reading" role="region" tabindex="0" aria-label="题目与材料">
-        <div class="question-meta"><span>${escape(question.instruction)}</span><span class="run-timer">${timerText()}</span></div>
+        <p class="question-meta">${escape(question.instruction)}</p>
         <h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${mode === "calc" ? formatFormula(question.prompt, escape) : notation(question.prompt)}</h1>
         ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}">
           <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${notation(question.explanation)}</p></div>
@@ -415,19 +414,17 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         ${material(question.data)}${round.ink ? inkPad() : ""}
       </div>
       <div class="answer-dock" role="group" aria-label="答题操作">
-      ${compactFeedback ? `<div class="submitted-answer"><span>你的答案</span><strong>${escape(choice)}</strong></div>` :
-        numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
+      ${numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
         `<div class="answers">${question.options.map((value, ix) =>
         btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${notation(value)}</strong>`,
         `answer ${answered && !practical && value === question.answer ? "correct" :
           answered && value === choice ? practical ? "selected" : "incorrect" : ""}`,
           `data-value="${ix}" aria-pressed="${value === choice}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
       ${numeric ? answerError : errorSlot}
-      ${compactFeedback ? `<div class="action-row compact-continue">${review ? link("mistakes", nextLabel, "primary thumb-submit") :
-        btn("next", nextLabel, "primary thumb-submit")}</div>` :
-        numeric ? keypad(round.digits, answered ? "next" : "numeric-submit", answered ? nextLabel : "确定", answered) : ""}
-      ${!numeric && answered && !practical ? `<div class="action-row">${review ? link("mistakes", nextLabel) : btn("next", nextLabel, "primary")}</div>` : ""}
-      ${practical && answered ? `<div class="action-row compact-continue">${btn("next", index + 1 === settings.questions.length ? "提交答案" : "下一题", "primary")}</div>` : ""}
+      ${numeric ? keypad(round.digits, answered ? "next" : "numeric-submit", answered ? nextLabel : "确定", answered,
+        review && answered ? link("mistakes", nextLabel, "primary keypad-submit thumb-submit") : undefined) :
+        `<div class="action-row compact-continue">${review && answered ? link("mistakes", nextLabel, "primary") :
+          btn("next", practical && index + 1 === settings.questions.length ? "提交答案" : nextLabel, "primary", answered ? "" : "disabled")}</div>`}
       </div></section></div>`;
   }
 
@@ -1235,7 +1232,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   return {
     reloadPreferences: () => Object.assign(pref, loadPreferences()),
     activeFocus: () => currentPage === "round" && Boolean(round?.focus),
-    pendingRound: () => draft ? { title: titles[draft.mode], answered: draft.entries.length, amount: draft.config.amount } : null,
+    pendingRound: () => draft ? { href: "#round", title: draft.config.label || titles[draft.mode],
+      answered: draft.entries.length, amount: draft.config.amount } : null,
     leave(nextPage) {
       if (currentPage !== "round" || nextPage === "round" || !round) return true;
       if (round.saving) return false;

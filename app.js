@@ -183,28 +183,35 @@ function home() {
   const practiced = attempts.filter(item => item.selected !== null && dayKey(new Date(item.at)) === today).length;
   const { focus, finished } = dailyRecommendation(attempts);
   const quick = ["toFraction", "toPercent"];
-  const pending = migration.pendingRound();
-  const resumePlan = trainingPlan.hasDraft();
+  const pending = [
+    ...trainingPlan.pendingRounds(),
+    migration.pendingRound(),
+  ].filter(Boolean);
   return `
     <header class="dashboard-head">
       <h1 tabindex="-1">学习工作台</h1>
       <time>${icon("calendar")}${dateFormat.format(new Date())}</time>
     </header>
     <div class="home-grid">
-    <section class="hero${pending ? " hero-resume" : ""}" aria-labelledby="hero-title">
+    <div class="home-daily">
+    <section class="hero" aria-labelledby="hero-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-inner">
         <div>
-          <h2 id="hero-title">${pending ? "继续本组练习" : practiced ? `今天已练 ${number.format(practiced)} 题` : "今日练习"}</h2>
-          ${pending ? `<div class="hero-status"><p class="hero-copy">${pending.title}</p><span class="hero-count" aria-hidden="true">${pending.answered}/${pending.amount}</span></div>
-            <progress class="hero-progress" aria-label="本组已作答题数" value="${pending.answered}" max="${pending.amount}"></progress>` :
-            `<p class="hero-copy">${finished ? `今日完成 ${finished} 组 · ` : ""}优先练 ${escape(focus[0].name)}</p>`}
+          <h2 id="hero-title">${practiced ? `今天已练 <span class="hero-tally">${number.format(practiced)}</span> 题` : "今日练习"}</h2>
+          <p class="hero-copy">${finished ? `今日完成 ${finished} 组 · ` : ""}优先练 ${escape(focus[0].name)}</p>
         </div>
-        <a class="hero-action primary" href="${pending ? "#round" : resumePlan ? "#plan-run" : "#daily"}">
-          ${pending || resumePlan ? "继续作答" : "今日训练"}${icon("arrow")}
-        </a>
+        <button class="hero-action primary" type="button" data-plan-action="daily-start" aria-label="开始今日训练">开始训练${icon("arrow")}</button>
       </div>
     </section>
+    ${pending.length ? `<ul class="home-resume" aria-label="可继续的练习">${pending.map(item => `<li>
+      <a class="surface resume-card" href="${item.href}">
+        <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}</span>
+        <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span><progress
+          aria-label="本组已作答题数" value="${item.answered}" max="${item.amount}"></progress></span>
+        <span class="resume-label">${item.submitted ? "查看" : "继续"} ${icon("arrow")}</span>
+      </a></li>`).join("")}</ul>` : ""}
+    </div>
     <section class="quick-panel" aria-labelledby="quick-title">
       <h2 id="quick-title">换算速练</h2>
       <div class="quick-links">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
@@ -214,7 +221,7 @@ function home() {
     </section>
     <section class="home-section home-modules" aria-labelledby="modules-title">
       <div class="section-heading"><h2 id="modules-title">专项训练</h2><div class="home-training-links">
-        ${pending || resumePlan ? '<a class="text-link" href="#daily">今日训练</a>' : ""}
+        <a class="text-link" href="#daily">今日设置</a>
         <a class="text-link" href="#mixed">限时计算 ${icon("arrow")}</a>
       </div></div>
       <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
@@ -797,7 +804,8 @@ window.addEventListener("hashchange", () => {
     history.replaceState(history.state, "", renderedHash || "#home");
     return;
   }
-  trainingPlan.leave(route().page);
+  const next = route();
+  trainingPlan.leave(next.page, next.key);
   renderedHash = location.hash;
   session = undefined;
   render(true);

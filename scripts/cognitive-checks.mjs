@@ -90,7 +90,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
 
   await page("thinking");
   await exist(".mind-links");
-  assert.equal(await js('document.querySelectorAll(".mind-links a").length'), 10);
+  assert.equal(await js('document.querySelectorAll(".mind-links a").length'), 12);
 
   await launch("schulte", "3");
   assert.equal(await contents(".mind-countdown"), "3");
@@ -269,19 +269,203 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await quizContinue();
   }
   await textMatch(".feedback", /5\/5/, "图形旋转完成");
-  await page("mind-history");
-  const saved = await until(async () => { const rows = await history(); return rows.length === 10 && rows; }, "思维训练十项历史");
-  assert.equal(new Set(saved.map(item => item.game)).size, 10);
-  await exist(".history-row");
-  assert.equal(await js('document.querySelectorAll(".history-row").length'), 10);
   await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  await page("mind/nback");
+  await exist('[data-mode="3"]');
+  assert.deepEqual(await read('[data-mind="launch"]'), ["1-back", "2-back", "3-back", "4-back"]);
+  await js("window.nBackNow = performance.now.bind(performance); window.backClock = performance.now(); performance.now = () => window.backClock");
+  await click('[data-mode="2"]');
+  await exist('.nback-digit[data-step="0"]');
+  assert.equal(await fitsViewport(mind("back-answer")), true);
+  assert.equal(await js('document.querySelector("[data-mind=back-answer]").disabled'), true);
+  const nextBack = async index => {
+    await js("window.backClock += 2400");
+    if (index === 20) return exist(".nback-stats");
+    await until(async () => (await contents(".nback-digit")) === "", "数字之间出现短暂停顿");
+    await js("window.backClock += 250");
+    await exist(`.nback-digit[data-step="${index}"]`);
+  };
+  const digits = [];
+  for (let index = 0; index < 20; index++) {
+    digits.push(await contents(".nback-digit"));
+    const same = digits[index] === digits[index - 2];
+    if (index === 2) {
+      await click(mind("rules"));
+      await js("window.backClock += 4000");
+      assert.equal(await js('document.querySelector(".nback-digit").dataset.step'), "2");
+      await click("dialog " + mind("close"));
+      const answer = `${mind("back-answer")}[data-value="${same ? "yes" : "no"}"]`;
+      const target = await box(answer);
+      await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 2 }] });
+      await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.match(await contents(".nback-status"), /已作答/);
+      await pressKey("ArrowLeft", "ArrowLeft", 37);
+    } else if (index >= 3 && index !== 4) {
+      const yes = index === 3 ? !same : same;
+      await pressKey(yes ? "ArrowLeft" : "ArrowRight", yes ? "ArrowLeft" : "ArrowRight", yes ? 37 : 39);
+      assert.match(await contents(".nback-status"), /已作答/);
+    }
+    await nextBack(index + 1);
+  }
+  await js("performance.now = nBackNow");
+  assert.deepEqual(await read(".nback-stats dd"), ["16", "1", "1"]);
+  await page("mind-history");
+  const saved = await until(async () => { const rows = await history(); return rows.length === 11 && rows; }, "思维训练十一项历史");
+  assert.equal(new Set(saved.map(item => item.game)).size, 11);
+  const back = saved.find(item => item.game === "nback");
+  assert.deepEqual([back.mode, back.score, back.wrong, back.missed], ["2", 16, 1, 1]);
+  await exist(".history-row");
+  assert.equal(await js('document.querySelectorAll(".history-row").length'), 11);
   await call("Page.navigate", { url: url + "index.html#mind-history" });
   await textMatch("h1", /思维训练历史/, "离线打开思维记录");
   await exist(".history-row");
-  assert.equal((await history()).length, 10);
+  assert.equal((await history()).length, 11);
+
+  const customForm = "[data-mind-custom]";
+  const configure = async (game, values) => {
+    await page(`mind/${game}`);
+    await click(".mind-custom summary");
+    for (const [key, value] of Object.entries(values)) await input(`${customForm} [name="${key}"]`, String(value));
+  };
+  const customStart = async () => {
+    await click(`${customForm} button[type=submit]`);
+    await exist(".mind-meta");
+  };
+  const allCustom = () => history().then(rows => rows.filter(item => item.settings));
+  const untilEntry = game => until(async () => (await allCustom()).find(item => item.game === game), `保存自定义 ${game}`);
+  const freezeClock = () => js("window.actualMindNow = performance.now.bind(performance); window.mindClock = performance.now(); performance.now = () => window.mindClock");
+  const advanceClock = milliseconds => js(`window.mindClock += ${milliseconds}`);
+  const thawClock = () => js("performance.now = window.actualMindNow");
+
+  await configure("schulte", { size: 6, countdown: 0 });
+  await customStart();
+  assert.equal(await js('document.querySelectorAll(".mind-grid button").length'), 36);
+  assert.equal(await contents(".mind-countdown"), undefined);
+
+  await configure("rolling", { size: 5, seconds: 14 });
+  await click(`${customForm} button[type=submit]`);
+  assert.match(await contents(`${customForm} .form-error`), /15–120/);
+  await input(`${customForm} [name="seconds"]`, "15");
+  await freezeClock();
+  await customStart();
+  const rollCustom = (await read(".mind-grid button")).map(Number);
+  assert.equal(rollCustom.length, 25);
+  await click(tile(rollCustom.indexOf(1)));
+  assert.equal(await contents(tile(rollCustom.indexOf(1))), "26");
+  await advanceClock(15000);
+  const customRolling = await untilEntry("rolling");
+  assert.deepEqual([customRolling.score, customRolling.elapsed, customRolling.settings], [1, 15000, { size: 5, seconds: 15 }]);
+  await thawClock();
+
+  await configure("text", { amount: 3, columns: 7, rows: 3 });
+  await customStart();
+  for (let count = 0; count < 3; count++) {
+    const cells = await read(".spot-grid button");
+    assert.equal(cells.length, 21);
+    await runAction("quiz", cells.findIndex((letter, index) => cells.indexOf(letter) === index && cells.lastIndexOf(letter) === index));
+    await quizContinue();
+  }
+  assert.equal((await untilEntry("text")).score, 3);
+
+  await configure("sudoku", { clues: 6 });
+  await customStart();
+  assert.equal(await js('document.querySelectorAll(".sudoku-grid .given").length'), 6);
+  await configure("guess", { digits: 6, attempts: 1 });
+  await js("window.actualMindRandom = Math.random; Math.random = () => 0");
+  await customStart();
+  await js("Math.random = window.actualMindRandom");
+  assert.equal(await js('document.querySelector("#guess-number").maxLength'), 6);
+  await input("#guess-number", "012345");
+  await click(mind("guess-check"));
+  const customGuess = await untilEntry("guess");
+  assert.equal(customGuess.passed, false);
+  assert.match(await contents(".feedback"), /猜了 1 次/);
+
+  await configure("twentyfour", { amount: 12, mode: "challenge" });
+  await customStart();
+  assert.equal(await js('document.querySelector("progress").max'), 12);
+  await textMatch(".training-title span", /挑战模式/, "24 点自定义挑战组");
+
+  await configure("memory", { size: 4, chances: 2, preview: 1 });
+  await freezeClock();
+  await customStart();
+  const memoryCustom = (await read(".mind-grid button")).map(Number);
+  assert.equal(memoryCustom.length, 16);
+  await advanceClock(1000);
+  await until(async () => (await read(".mind-grid button")).every(item => item === "·"), "定时隐藏瞬间记忆方格");
+  await click(tile(memoryCustom.indexOf(2)));
+  await click(tile(memoryCustom.indexOf(3)));
+  assert.equal((await untilEntry("memory")).passed, false);
+  await thawClock();
+
+  await configure("flash", { length: 6, interval: 300, amount: 3 });
+  await freezeClock();
+  await customStart();
+  await exist('.flash-number[data-step="0"]');
+  await advanceClock(1500);
+  await exist('.flash-number[data-step="5"]');
+  await advanceClock(300);
+  await exist("#mental-number");
+  await thawClock();
+
+  await configure("stroop", { amount: 3, colors: 7 });
+  await customStart();
+  assert.match(await contents(".training-title span"), /7 种颜色/);
+  for (let index = 0; index < 3; index++) {
+    await exist('[data-mind="quiz"]:not([disabled])');
+    await runAction("quiz", "yes");
+  }
+  assert.equal((await untilEntry("stroop")).total, 3);
+
+  await configure("rotate", { amount: 3, angle: 270 });
+  await customStart();
+  assert.match(await contents(".rotation-task"), /270°/);
+
+  await configure("nback", { amount: 6, depth: 4, interval: 1000 });
+  await freezeClock();
+  await customStart();
+  await textMatch(".training-title span", /4-back/, "进入 4-back 自定义");
+  for (let index = 0; index < 10; index++) {
+    await exist(`.nback-digit[data-step="${index}"]`);
+    await advanceClock(1000);
+    if (index < 9) {
+      await until(async () => await contents(".nback-digit") === "", "自定义回溯节奏");
+      await advanceClock(250);
+    }
+  }
+  assert.equal((await untilEntry("nback")).missed, 6);
+  await thawClock();
+
+  await configure("span", { amount: 3, digits: 3, interval: 300, mode: "reverse" });
+  await freezeClock();
+  await customStart();
+  for (let count = 0; count < 3; count++) {
+    const sequence = [];
+    for (let step = 0; step < 3; step++) {
+      await exist(`.flash-number[data-step="${step}"]`);
+      sequence.push(await contents(".flash-number"));
+      await advanceClock(300);
+    }
+    await exist("#mental-number");
+    await input("#mental-number", sequence.reverse().join(""));
+    await js('document.querySelector("#mental-number").focus({ preventScroll: true })');
+    await pressKey("Enter", "Enter", 13);
+    await textMatch(".mind-feedback", /回答正确/, "倒序数字广度判分");
+    await quizContinue();
+  }
+  assert.equal((await untilEntry("span")).score, 3);
+  await thawClock();
+  await call("Page.navigate", { url: url + "index.html#mind/span" });
+  await click(".mind-custom summary");
+  assert.equal(await js('document.querySelector("[name=mode]").value'), "reverse");
+  assert.equal(await js('document.querySelector("[name=digits]").value'), "3");
+  await click(mind("custom-reset"));
+  assert.equal(await js('document.querySelector("[name=digits]").value'), "5");
+
   await page("reasoning");
   await click(reason("start"));
   await textMatch(".training-title strong", /多级数列/, "断网仍可生成数字推理");
   await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  console.log("通过 · 文字找差、数独、闪电心算、斯特鲁普、图形旋转全部结算，十项历史及两模块离线使用");
+  console.log("通过 · N 步回溯的原有流程，自定义覆盖 12 项，定时换数、限次猜数、倒序数字广度及离线保存");
 }

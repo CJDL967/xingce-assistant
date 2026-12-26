@@ -1,8 +1,10 @@
-import { mindNames } from "./mind-model.js";
+import { mindNames, nBackLevels, nBackTrials } from "./mind-model.js";
+import { validMindRecordSettings } from "./mind-settings.js";
 import { trackLocalWrite } from "./local-writes.js";
 
 const name = `xingce-assistant:activities:${new URL("./", import.meta.url).pathname}`;
-const modeKeys = { schulte: ["3", "4", "5", "6", "7", "8", "9"], memory: ["3", "4", "5"], twentyfour: ["normal", "challenge"] };
+const modeKeys = { schulte: ["3", "4", "5", "6", "7", "8", "9"], memory: ["3", "4", "5"], twentyfour: ["normal", "challenge"],
+  nback: nBackLevels, span: ["forward", "reverse"] };
 
 export function validActivity(entry) {
   const count = (value, max) => Number.isSafeInteger(value) && value >= 0 && value <= max;
@@ -10,7 +12,11 @@ export function validActivity(entry) {
     Object.hasOwn(mindNames, entry.game) && (modeKeys[entry.game] ?? ["standard"]).includes(entry.mode) &&
     count(entry.at, 8.64e15) && count(entry.elapsed, Number.MAX_SAFE_INTEGER) &&
     count(entry.total, 10000) && count(entry.score, 10000) &&
-    typeof entry.passed === "boolean" && (entry.total === 0 || entry.score <= entry.total);
+    typeof entry.passed === "boolean" && (entry.total === 0 || entry.score <= entry.total) &&
+    (entry.settings === undefined || validMindRecordSettings(entry.game, entry.mode, entry.settings)) &&
+    (entry.settings?.amount === undefined || entry.total === entry.settings.amount) &&
+    (entry.game !== "nback" || entry.total === (entry.settings?.amount ?? nBackTrials) && count(entry.wrong, entry.total) &&
+      count(entry.missed, entry.total) && entry.score + entry.wrong + entry.missed === entry.total);
 }
 
 let database;

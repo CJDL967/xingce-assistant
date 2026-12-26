@@ -257,6 +257,7 @@ try {
     return valid;
   })()`), true, "新版首页插画已缓存且可解码");
   if (process.env.XINGCE_SCREENSHOT) {
+    await wait(200);
     const snap = await call("Page.captureScreenshot", { format: "png" });
     await writeFile(process.env.XINGCE_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
@@ -277,7 +278,10 @@ try {
     assert.deepEqual(await glassStyles(".nav"), ["none", "none"], name);
     assert.deepEqual(await glassStyles("#analysis-drawer"), ["none", "none"], name);
   }
-  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await call("Emulation.setEmulatedMedia", { features: [
+    { name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-transparency", value: "no-preference" },
+    { name: "prefers-contrast", value: "no-preference" },
+  ] });
   const homeEntries = await js(`[...document.querySelectorAll(".quick-card, .topic-grid .topic")].map(entry => {
     const { left, width, top, height, bottom } = entry.getBoundingClientRect();
     return width >= 44 && height >= 44 && bottom < document.querySelector(".nav").getBoundingClientRect().top &&
@@ -473,9 +477,9 @@ try {
   await call("Page.reload", { ignoreCache: false });
   await exist('.hand-settings [aria-pressed="true"][data-value="left"]');
   await page("home");
-  await exist(".hero-progress");
-  assert.deepEqual(await js('(() => { const bar = document.querySelector(".hero-progress"); return [bar.value, bar.max]; })()'), [0, 10]);
-  await click('.hero-action[href="#round"]');
+  await exist(".resume-card progress");
+  assert.deepEqual(await js('(() => { const bar = document.querySelector(".resume-card progress"); return [bar.value, bar.max]; })()'), [0, 10]);
+  await click('.resume-card[href="#round"]');
   await position("1 / 10");
   await call("Emulation.setDeviceMetricsOverride", tabletLandscape);
   assert.ok((await box(".answer-dock")).x < (await box(".round-reading")).x);
@@ -489,7 +493,7 @@ try {
   await call("Page.reload", { ignoreCache: false });
   await exist('.hand-settings [aria-pressed="true"][data-value="stacked"]');
   await page("home");
-  await click('.hero-action[href="#round"]');
+  await click('.resume-card[href="#round"]');
   await position("1 / 10");
   for (const screen of [smallPhone, landscape, tabletPortrait, tabletLandscape, desktop]) {
     await call("Emulation.setDeviceMetricsOverride", screen);
@@ -524,7 +528,7 @@ try {
   await page("settings");
   await click('[data-action="answer-hand"][data-value="right"]');
   await page("home");
-  await click('.hero-action[href="#round"]');
+  await click('.resume-card[href="#round"]');
   await position("1 / 10");
   await call("Emulation.setDeviceMetricsOverride", desktop);
   const pausedPrompt = await contents(".round-reading h1");
@@ -544,7 +548,7 @@ try {
   assert.match(await contents("dialog[open] h2"), /新开一组练习/);
   await click('dialog [data-m="close"]');
   await page("home");
-  await click('.hero-action[href="#round"]');
+  await click('.resume-card[href="#round"]');
   await position("1 / 10");
   assert.equal(await contents(".round-reading h1"), pausedPrompt);
   assert.equal(await js('document.querySelector(".numeric-answer").value'), "17");
@@ -587,18 +591,18 @@ try {
       assert.equal(await js('document.querySelector(".numeric-answer").value'), "9999");
       await tap('[data-m="numeric-submit"]');
       assert.match(await contents(".feedback"), /答错了/);
-      assert.deepEqual(await box(".compact-continue .primary"), confirm);
-      await tap('.compact-continue .primary');
+      assert.deepEqual(await box(".keypad-submit"), confirm);
+      await tap('.keypad-submit');
       await wait(1600);
       assert.match(await contents(".training-title span"), /^2 \/ 10/);
-      assert.equal(await contents(".submitted-answer strong"), "9999");
+      assert.equal(await js('document.querySelector(".numeric-answer[readonly]").value'), "9999");
       await call("Page.reload", { ignoreCache: false });
       await position("2 / 10");
-      assert.equal(await contents(".submitted-answer strong"), "9999");
+      assert.equal(await js('document.querySelector(".numeric-answer[readonly]").value'), "9999");
       assert.match(await contents(".feedback"), /答错了/);
-      assert.equal(await js('document.querySelector(".keypad")'), null);
-      assert.equal(await contents('.compact-continue .primary'), "下一题");
-      await tap('.compact-continue .primary');
+      assert.equal(await js('Array.from(document.querySelectorAll(".keypad .number-key")).every(key => key.disabled)'), true);
+      assert.equal(await contents('.keypad-submit'), "下一题");
+      await tap('.keypad-submit');
       await position("3 / 10");
       await call("Emulation.setTouchEmulationEnabled", { enabled: false });
       await call("Emulation.setDeviceMetricsOverride", desktop);
@@ -941,7 +945,7 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "中等宽度首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f3f5fa");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f6f4ef");
   assert.equal(await js('getComputedStyle(document.querySelector(".sidebar")).position'), "sticky");
   assert.equal(await js('getComputedStyle(document.querySelector(".nav")).display'), "flex");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
@@ -953,6 +957,11 @@ try {
   assert.ok(Math.abs(modules.x - hero.x) < 1 && Math.abs(modules.width - hero.width) < 1);
   assert.ok(modules.x + modules.width < overview.x);
   await exist(".home-overview .activity");
+  if (process.env.XINGCE_LIGHT_SCREENSHOT) {
+    await wait(200);
+    const snap = await call("Page.captureScreenshot", { format: "png" });
+    await writeFile(process.env.XINGCE_LIGHT_SCREENSHOT, Buffer.from(snap.data, "base64"));
+  }
   for (const size of [tabletPortrait, smallPhone]) {
     await call("Emulation.setDeviceMetricsOverride", size);
     const positions = await js(`[...document.querySelectorAll(".home-overview .activity-track")]
@@ -1010,7 +1019,7 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "移动端首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#101725");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#141823");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
   await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await call("Page.navigate", { url: url + "index.html#history/practical" });
@@ -1065,12 +1074,17 @@ try {
   await exist(".plan-training");
   assert.match(await contents(".training-title span"), /1\/8/);
   await click(planAction("select"));
-  await click(".plan-training .tool-button");
+  await click(".plan-training a.tool-button");
+  await js(`(() => {
+    const key = Object.keys(sessionStorage).find(name => name.startsWith("xingce:plan-draft:"));
+    const current = JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.setItem(key, JSON.stringify({ version: 1, round: current.drafts.daily }));
+  })()`);
   await call("Page.reload", { ignoreCache: false });
-  await click('[href="#plan-run"]');
+  await click('[href="#plan-run/daily"]');
   await exist(".plan-training");
   assert.match(await contents(".training-title span"), /2\/8/);
-  await click(".plan-actions " + planAction("finish"));
+  await click(".training-toolbar " + planAction("finish"));
   await click(planAction("submit"));
   await exist(".plan-results");
   assert.match(await contents(".plan-results"), /未作答7/);
@@ -1084,13 +1098,20 @@ try {
   await exist("#plan-clock");
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   assert.equal(await fitsViewport(planAction("finish")), true);
+  assert.equal(await js(`${q(planAction("finish"))}.closest(".training-toolbar") !== null`), true);
+  const utilityRow = await box(".plan-actions");
+  for (const utility of ["skip", "mark", "sheet"]) {
+    const button = await box(planAction(utility));
+    assert.equal(button.y, utilityRow.y);
+    assert.ok(button.width >= 44 && button.height >= 44);
+  }
   await click(planAction("mark"));
   await click(planAction("skip"));
   assert.match(await contents(".training-title span"), /2\/8/);
   const wrongChoice = await js(`(() => {
     const key = Object.keys(sessionStorage).find(name => name.startsWith("xingce:plan-draft:"));
-    const { round } = JSON.parse(sessionStorage.getItem(key));
-    const question = round.questions[1];
+    const { mixed } = JSON.parse(sessionStorage.getItem(key)).drafts;
+    const question = mixed.questions[1];
     return question.options.findIndex(choice => choice !== question.answer);
   })()`);
   await click(planAction("select") + `[data-value="${wrongChoice}"]`);
@@ -1100,8 +1121,39 @@ try {
   await call("Page.reload", { ignoreCache: false });
   await exist("#plan-answer");
   assert.equal(await js('document.querySelector("#plan-answer").value'), "1");
+  await page("home");
+  await exist('.resume-card[href="#plan-run/mixed"]');
+  assert.match(await contents('.resume-card[href="#plan-run/mixed"]'), /1\/8 题/);
+  await click(planAction("daily-start"));
+  await click(planAction("select"));
+  await page("home");
+  await exist('.resume-card[href="#plan-run/daily"]');
+  assert.match(await contents('.resume-card[href="#plan-run/daily"]'), /1\/16 题/);
+  await click(planAction("daily-start"));
+  await exist("dialog[open]");
+  await click('dialog [data-plan-action="close"]');
+  await click('.resume-card[href="#plan-run/mixed"]');
+  await exist("#plan-answer");
+  assert.equal(await js('document.querySelector("#plan-answer").value'), "1");
+  const planConfirm = await box(".plan-primary");
+  assert.ok(planConfirm.y >= smallPhone.height * .55);
+  const correctNumeric = await js(`(() => {
+    const key = Object.keys(sessionStorage).find(name => name.startsWith("xingce:plan-draft:"));
+    return JSON.parse(sessionStorage.getItem(key)).drafts.mixed.questions[2].answer;
+  })()`);
+  await js(`(() => {
+    const input = document.querySelector("#plan-answer");
+    input.value = ${JSON.stringify(correctNumeric)};
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await click(planAction("save"));
+  await click(planAction("sheet"));
+  await click(planAction("jump") + '[data-value="2"]');
+  assert.equal(await contents(".plan-primary"), "下一题");
+  assert.deepEqual(await box(".plan-primary"), planConfirm);
   await call("Emulation.setDeviceMetricsOverride", tabletPortrait);
-  assert.equal(await fitsViewport(planAction("save")), true);
+  assert.equal(await fitsViewport(".plan-primary"), true);
+  assert.ok((await box(".plan-training .round-reading")).x < (await box(".plan-dock")).x);
   await call("Emulation.setDeviceMetricsOverride", desktop);
   assert.equal(await fitsViewport(planAction("finish")), true);
   await click(planAction("sheet"));
@@ -1112,15 +1164,51 @@ try {
   await exist(".plan-results");
   await js("Date.now = window.planRealNow");
   assert.match(await contents(".page-heading"), /到时自动交卷/);
-  assert.deepEqual(await js('[...document.querySelectorAll(".plan-results dd")].map(el => Number(el.textContent))'), [0, 1, 1, 6]);
+  assert.deepEqual(await js('[...document.querySelectorAll(".plan-results dd")].map(el => Number(el.textContent))'), [1, 1, 1, 5]);
+  assert.equal(await contents(".plan-summary-accuracy strong"), "50%");
+  assert.deepEqual(await js('[...document.querySelectorAll(".plan-distribution span")].map(el => Number(el.style.getPropertyValue("--share")))'), [1, 1, 1, 5]);
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  assert.ok(Math.abs((await box('[data-plan-review="filter"]')).y - (await box('[data-plan-review="order"]')).y) < 1);
+  await js('document.documentElement.style.fontSize = "200%"');
+  assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true, "成绩及复盘放大后可查看");
+  await js('document.documentElement.style.removeProperty("font-size")');
+  if (process.env.XINGCE_RESULT_SCREENSHOT) {
+    const snap = await call("Page.captureScreenshot", { format: "png" });
+    await writeFile(process.env.XINGCE_RESULT_SCREENSHOT, Buffer.from(snap.data, "base64"));
+  }
+  await call("Emulation.setDeviceMetricsOverride", desktop);
+  const displayedReview = () => js('[...document.querySelectorAll(".plan-review li:not([hidden])")].map(el => el.dataset.outcome)');
+  await change('[data-plan-review="filter"]', "wrong");
+  assert.deepEqual(await displayedReview(), ["wrong"]);
+  await change('[data-plan-review="filter"]', "skipped");
+  assert.deepEqual(await displayedReview(), ["skipped"]);
+  await change('[data-plan-review="filter"]', "unanswered");
+  assert.deepEqual(await displayedReview(), Array(5).fill("unanswered"));
+  await change('[data-plan-review="filter"]', "");
+  await change('[data-plan-review="order"]', "elapsed");
+  const elapsedOrder = await js('[...document.querySelectorAll(".plan-review li")].map(el => Number(el.dataset.elapsed))');
+  assert.deepEqual(elapsedOrder, [...elapsedOrder].sort((a, b) => b - a));
+  await change('[data-plan-review="order"]', "position");
   await click(".plan-review details:nth-of-type(1) summary");
   assert.match(await contents(".plan-review details[open]"), /正确答案/);
   await call("Page.reload", { ignoreCache: false });
   await exist(".plan-results");
+  await page("mixed");
+  await click("[data-plan-form] button[type=submit]");
+  await exist("#plan-clock");
+  await page("home");
+  await click('.resume-card[href="#plan-run/daily"]');
+  await exist(".plan-training");
+  assert.match(await contents(".training-title span"), /2\/16/);
+  await js('window.planRealNow = Date.now; Date.now = () => window.planRealNow() + 301000');
+  await until(() => js(`import("./learning.js").then(async model =>
+    (await model.readAttempts()).filter(entry => entry.run?.mode === "mixed").length === 16)`), "后台限时组自动交卷");
+  await js("Date.now = window.planRealNow");
+  assert.equal(await js("location.hash"), "#plan-run/daily");
   await page("stats");
   await exist(".plan-stats");
   assert.match(await contents(".plan-stats"), /正确率[\s\S]*平均用时/);
-  console.log("通过 · 今日训练暂停续做、离线限时综合练习、标记跳题与回看、跨刷新输入、到时交卷、复盘及学习统计");
+  console.log("通过 · 继续与今日训练独立，草稿共存，按钮位置固定，前台与后台自动交卷，按结果筛选和按耗时排序");
 
   await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   const upgradeURL = new URL(upgradePrefix, url).href;
@@ -1247,7 +1335,7 @@ try {
   const pendingQuestion = await contents(".round-reading h1");
   await change(".numeric-answer", "886");
   await page("home");
-  await exist('.hero-action[href="#round"]');
+  await exist('.resume-card[href="#round"]');
 
   release = idleVersion;
   await exist('[data-action="analysis-drawer"]');
@@ -1264,7 +1352,7 @@ try {
   await until(async () => await upgradeVersion() === idleVersion, "关闭抽屉并等待写入后自动更新");
   assert.deepEqual(await records(), recordsAfterPractice);
   assert.equal(await preferences(), customPreferences);
-  await click('.hero-action[href="#round"]');
+  await click('.resume-card[href="#round"]');
   await position("1 / 1");
   assert.equal(await contents(".round-reading h1"), pendingQuestion);
   assert.equal(await js('document.querySelector(".numeric-answer").value'), "886");

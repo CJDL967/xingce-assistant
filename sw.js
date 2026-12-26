@@ -1,11 +1,11 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v43";
+const version = "v47";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
 const paths = [
   "./index.html", "./styles.css", "./app.js", "./questions.js", "./learning.js", "./calculation.js", "./migration.js", "./math-notation.js",
-  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind.js", "./activities.js", "./local-writes.js",
+  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind-settings.js", "./mind.js", "./activities.js", "./local-writes.js",
   "./sync.js", "./sync-config.js", "./sync-state.js", "./sync-preferences.js", "./training-plan.js", "./training-plan-ui.js",
   "./manifest.webmanifest", "./assets/hero-indigo.jpg", "./assets/icon-32.png", "./assets/icon-192.png", "./assets/icon-512.png",
   "./assets/apple-touch-icon.png", "./assets/maskable-512.png",
