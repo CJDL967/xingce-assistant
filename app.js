@@ -252,7 +252,7 @@ function activityChart(items, compact = false) {
   return `<ol class="activity">${activity.map(({ date, count }, index) => `<li ${index === 6 ? 'aria-current="date"' : ""}>
     <span class="activity-count">${number.format(count)}<span class="sr-only"> 题</span></span>
     <span class="activity-track" aria-hidden="true"><span style="--bar: ${count / max * 100}%"></span></span>
-    <span class="${compact && ![0, 3, 6].includes(index) ? "sr-only" : ""}">${index === 6 ? "今天" : shortDate.format(date)}</span></li>`).join("")}</ol>`;
+    <span class="activity-date"><span${compact && ![0, 3, 6].includes(index) ? ' class="sr-only"' : ""}>${index === 6 ? "今天" : shortDate.format(date)}</span></span></li>`).join("")}</ol>`;
 }
 
 function stats() {

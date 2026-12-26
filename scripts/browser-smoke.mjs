@@ -933,6 +933,14 @@ try {
   assert.ok(Math.abs(modules.x - hero.x) < 1 && Math.abs(modules.width - hero.width) < 1);
   assert.ok(modules.x + modules.width < overview.x);
   await exist(".home-overview .activity");
+  for (const size of [tabletPortrait, smallPhone]) {
+    await call("Emulation.setDeviceMetricsOverride", size);
+    const positions = await js(`[...document.querySelectorAll(".home-overview .activity-track")]
+      .map(bar => bar.getBoundingClientRect().bottom)`);
+    assert.equal(positions.length, 7);
+    assert.ok(Math.max(...positions) - Math.min(...positions) < 1, "隐藏部分日期后七天柱状图保持同一基线");
+  }
+  await call("Emulation.setDeviceMetricsOverride", tabletPortrait);
   await page("settings");
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
   const email = await box('[data-sync-form="password"] [name="email"]');

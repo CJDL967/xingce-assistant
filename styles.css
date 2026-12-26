@@ -211,6 +211,7 @@ main { width: 100%; max-width: 1250px; margin-inline: auto; padding: 30px var(--
 .activity-empty { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--muted-surface); color: var(--muted); font-size: var(--text-label); }
 .overview-recent .activity-track { width: min(100%, 15px); border-radius: 0; border-bottom: 1px solid var(--strong-border); background: transparent; }
 .overview-recent .activity-track > span { border-radius: 4px 4px 0 0; }
+.overview-recent .activity-date { min-height: 1.5em; }
 .overview-recent .activity li:first-child > span:last-child { justify-self: start; }
 .overview-recent .activity li:last-child > span:last-child { justify-self: end; }
 .page-heading { margin-bottom: var(--page-gap); }
