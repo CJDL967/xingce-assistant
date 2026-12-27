@@ -1394,6 +1394,7 @@ if ("ResizeObserver" in window) {
   for (const element of [navigation, ...navigationLinks]) navResize.observe(element);
 }
 window.addEventListener("resize", () => positionNavSelection());
+window.addEventListener("xingce:history-upgrade-blocked", () => notify("请关闭这台设备上仍打开的旧版行测助手，以完成本机记录升级。"));
 render();
 refreshAttempts();
 enableOffline();

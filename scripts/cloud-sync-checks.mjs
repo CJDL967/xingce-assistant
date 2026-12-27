@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { restoreAttempt, splitAttempt } from "../attempt-record.js";
 
 export const cloudScopes = ["/cloud/device-a/", "/cloud/device-b/"];
 
@@ -7,8 +8,12 @@ export function cloudFixture() {
   const email = "fixture@example.test";
   const token = "fixture-access-token";
   const records = new Map();
+  const stored = new Map();
+  const groups = new Map();
+  const pushes = [];
   const logins = new Map();
   let revision = 0;
+  let pulls = 0;
   let password;
   let pushFailure;
   let databaseUsage = { used_bytes: 52300000, limit_bytes: 500000000 };
@@ -60,18 +65,34 @@ export function cloudFixture() {
       return reply(200, session.user);
     }
     if (url.pathname === "/rest/v1/xingce_sync_records") {
+      pulls++;
       const cursor = Number(url.searchParams.get("revision").slice(3));
-      return reply(200, [...records.values()].filter(row => row.revision > cursor)
-        .sort((first, second) => first.revision - second.revision).slice(0, Number(url.searchParams.get("limit"))));
+      return reply(200, [...stored.values()].filter(row => row.revision > cursor)
+        .sort((first, second) => first.revision - second.revision).slice(0, Number(url.searchParams.get("limit")))
+        .map(({ runRef, ...row }) => runRef ? { ...row, body: restoreAttempt(row.body, groups.get(runRef)) } : row));
     }
     if (url.pathname === "/rest/v1/rpc/xingce_sync_push") {
       if (pushFailure) return reply(pushFailure.status, { code: pushFailure.code });
+      pushes.push(body.changes.map(row => `${row.kind}:${row.id}`));
       for (const { kind, id, body: value, seed } of body.changes) {
         const key = `${kind}:${id}`;
         const current = records.get(key);
         if (!current || kind === "attempt" && value === null && current.body !== null ||
             kind === "preference" && !seed && JSON.stringify(current.body) !== JSON.stringify(value)) {
-          records.set(key, { kind, id, body: value, revision: ++revision });
+          const row = { kind, id, body: value, revision: ++revision };
+          records.set(key, row);
+          const parts = kind === "attempt" && value ? splitAttempt(value) : {};
+          const run = parts.run;
+          // Simulate an existing row that predates the storage migration.
+          if (run && id !== "first") {
+            if (!groups.has(run.id)) groups.set(run.id, run);
+            if (JSON.stringify(groups.get(run.id)) === JSON.stringify(run)) {
+              const { id: runRef, ...perQuestion } = parts.entry.run;
+              stored.set(key, { ...row, runRef, body: { ...parts.entry, run: perQuestion } });
+              continue;
+            }
+          }
+          stored.set(key, row);
         }
       }
       return reply(200, null);
@@ -80,7 +101,8 @@ export function cloudFixture() {
     reply(404, {});
   }
 
-  return { email, records, logins, serve, hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; },
+  return { email, records, stored, groups, pushes, logins, serve, pulls: () => pulls,
+    hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; },
     setPushFailure: value => { pushFailure = value; } };
 }
 
@@ -95,13 +117,11 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   const seed = (id, mode) => js(`(async () => {
     const { generateQuestion } = await import("./questions.js");
     const { storeAttempts } = await import("./learning.js");
-    const { storeActivities } = await import("./activities.js");
     const question = generateQuestion("toFraction");
     const id = ${JSON.stringify(id)};
     const at = Date.now();
     const run = ${mode ? '{ id, mode: "calc", label: "两位数加减", amount: 1, position: 1, started: at, settings: "快速" }' : 'undefined'};
     await storeAttempts([{ id, at, elapsed: 1200, question, selected: question.answer, run }]);
-    if (id === "first") await storeActivities([{ id: "grid", game: "schulte", mode: "3", at, elapsed: 660, total: 9, score: 9, passed: true }]);
   })()`);
   const ids = () => js('import("./learning.js").then(async api => (await api.readAttempts()).map(entry => entry.id).sort())');
   const games = () => js('import("./activities.js").then(async api => (await api.readActivities()).map(entry => entry.id))');
@@ -120,9 +140,25 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
     await click(`${form("password")} button`);
   };
 
+  const legacy = await call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    if (location.pathname !== ${JSON.stringify(cloudScopes[0])}) return;
+    const at = Date.now();
+    localStorage.setItem(${JSON.stringify(prefKey(0))}, JSON.stringify({ calc: { amount: "15" } }));
+    const question = { key: "legacy", topic: "toFraction", prompt: "50%", instruction: "换算", explanation: "一半",
+      options: ["1/2", "1/3"], answer: "1/2" };
+    const run = { id: "first", mode: "calc", label: "两位数加减", amount: 1, position: 1, started: at, settings: "快速" };
+    for (const [prefix, name, item] of [["", "attempts", { id: "first", at, elapsed: 1200, question, selected: question.answer, run }],
+      [":activities", "activities", { id: "grid", game: "schulte", mode: "3", at, elapsed: 660, score: 9, total: 9, passed: true }]]) {
+      const request = indexedDB.open("xingce-assistant" + prefix + ":" + location.pathname, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(name, { keyPath: "id" }).add(item);
+      request.onsuccess = () => request.result.close();
+    }
+  })()` });
   await navigate(0);
-  await seed("first", true);
-  await js(`localStorage.setItem(${JSON.stringify(prefKey(0))}, JSON.stringify({ calc: { amount: "15" } }))`);
+  await call("Page.removeScriptToEvaluateOnNewDocument", { identifier: legacy.identifier });
+  assert.deepEqual(await ids(), ["first"]);
+  assert.deepEqual(await games(), ["grid"]);
+  assert.equal(await js(`JSON.parse(localStorage.getItem(${JSON.stringify(prefKey(0))})).calc.amount`), "15");
   await navigate(1);
   await seed("second");
   await navigate(0);
@@ -178,22 +214,40 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await network(true);
   await status("联网后会补传");
   await space("约剩 447.7 MB");
+  const beforeOfflinePush = fixture.pushes.length;
   await seed("offline");
   assert.deepEqual(await ids(), ["first", "offline", "second"]);
   assert.equal(fixture.records.has("attempt:offline"), false);
+  await call("Page.reload", { ignoreCache: false });
+  await status("待同步 1 项");
+  assert.deepEqual(await ids(), ["first", "offline", "second"]);
   await network(false);
   await until(() => fixture.records.has("attempt:offline"), "重连后自动补传");
   await status("已同步");
+  assert.deepEqual(fixture.pushes.slice(beforeOfflinePush).flat(), ["attempt:offline"]);
 
   await navigate(0);
   await until(async () => (await ids()).includes("offline"), "另一台设备拉取离线记录");
   const before = fixture.records.get("attempt:first").revision;
+  const beforePushes = fixture.pushes.length;
   await exist('button[data-action="sync-now"]:not([disabled])');
   fixture.setDatabaseUsage({ used_bytes: 55000000, limit_bytes: 500000000 });
   await click('button[data-action="sync-now"]');
   await status("已同步");
   await space("约剩 445 MB");
   assert.equal(fixture.records.get("attempt:first").revision, before);
+  assert.equal(fixture.pushes.length, beforePushes, "无本地变化时不调用上传接口");
+  await js(`window.fullHistoryReads = 0;
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      if (["attempts", "activities"].includes(this.name)) window.fullHistoryReads++;
+      return getAll.apply(this, args);
+    };`);
+  const previousPull = fixture.pulls();
+  await click('[data-action="sync-now"]');
+  await until(() => fixture.pulls() > previousPull, "增量同步请求完成");
+  await status("已同步");
+  assert.equal(await js("window.fullHistoryReads"), 0, "正常增量同步不扫描历史表");
   await js('import("./learning.js").then(api => api.clearPractice("calc"))');
   await until(() => fixture.records.get("attempt:first").body === null, "清除操作上传");
   await navigate(1);
@@ -258,9 +312,35 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await network(false);
   await until(() => mixedRows().length === 8, "限时练习离线记录补传");
   await status("待同步 0 项");
+  const mixedRun = mixedRows()[0].body.run.id;
+  assert.equal(fixture.groups.get(mixedRun).amount, 8);
+  assert.equal([...fixture.stored.values()].filter(row => row.runRef === mixedRun).length, 8);
+  assert.ok(mixedRows().every(row => !Object.hasOwn(fixture.stored.get(`attempt:${row.id}`).body.run, "settings")));
   assert.equal(mixedRows().filter(row => row.body.omitted === "skipped").length, 1);
   assert.equal(mixedRows().filter(row => row.body.omitted === "unanswered").length, 6);
   await navigate(0);
+  await until(() => js(`(async () => {
+    const { readAttempts } = await import("./learning.js");
+    return (await readAttempts()).filter(entry => entry.run?.id === ${JSON.stringify(mixedRun)}).length === 8;
+  })()`), "另一端恢复同组全部题目");
+  const rawRun = await js(`new Promise((resolve, reject) => {
+    const request = indexedDB.open("xingce-assistant:" + location.pathname);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction(["attempts", "runs"]);
+      const group = tx.objectStore("runs").get(${JSON.stringify(mixedRun)});
+      const entries = tx.objectStore("attempts").getAll();
+      tx.oncomplete = () => {
+        db.close();
+        resolve({ group: group.result, compact: entries.result.filter(item =>
+          item.run?.id === ${JSON.stringify(mixedRun)} && item.sharedRun && !item.run.settings).length });
+      };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  })`);
+  assert.equal(rawRun.group.amount, 8);
+  assert.equal(rawRun.compact, 8);
   await until(async () => (await games()).includes("offline-nback"), "另一端拉取 N 步回溯成绩");
   await until(async () => (await games()).includes("offline-span"), "另一端拉取数字广度成绩");
   assert.deepEqual(await js(`import("./activities.js").then(async api => {

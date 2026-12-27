@@ -982,7 +982,7 @@ try {
   await js(`(() => {
     const transaction = IDBDatabase.prototype.transaction;
     IDBDatabase.prototype.transaction = function (stores, mode, ...options) {
-      if (stores === "attempts" && mode === "readwrite") {
+      if ((stores === "attempts" || Array.isArray(stores) && stores.includes("attempts")) && mode === "readwrite") {
         IDBDatabase.prototype.transaction = transaction;
         throw new DOMException("Test: failed history write", "QuotaExceededError");
       }

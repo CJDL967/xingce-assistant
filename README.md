@@ -29,9 +29,15 @@ python3 -m http.server 8765 --bind 127.0.0.1
 4. 断网时继续练习，完成的记录先写入本机。联网并打开应用或回到前台后自动补传，也可以用「立即同步」。退出登录后保留本机记录，同一个浏览器应用继续绑定原邮箱。备份导入和导出仍可使用。
 5. 登录后可查看「云端数据库空间」。剩余量是实时数据库大小与 500 MB 免费额度的差值，断网时显示当前页面的上次测量结果。Supabase 控制台的用量报告按日更新。安装此功能时在 SQL Editor 执行 [supabase/database-usage.sql](./supabase/database-usage.sql)，如果更换方案，需要更新该脚本里的额度。[Supabase 数据库用量说明](https://supabase.com/docs/guides/platform/database-size)
 
+从 v64 起，本机对新保存的同组作答只保存一份组配置，显示、导出和上传时会恢复完整记录。升级后第一次成功同步会核对旧记录，随后从持久队列读取新增、删除和未确认的数据。已成功上传的数据从队列移除。常用设置和预设仍按变更字段同步。
+
 本项目在 [sync-config.js](./sync-config.js) 使用 Supabase 项目地址与 publishable key。迁移脚本位于 [supabase/sync.sql](./supabase/sync.sql)。新建后端时，在 SQL Editor 执行脚本，在 Authentication 的 URL Configuration 设置正式应用地址并允许使用的本地预览地址。个人自用时，先确认 Authentication 的 Users 列表中只有自己的已验证账号，再在 Sign In / Providers 关闭新用户注册和匿名登录。邮件登录仅用于已开通的账号。项目限制只有记录所属的已登录用户可以读取及写入。Supabase 默认邮箱服务仅发往项目团队邮箱，供试用验证，使用其他邮箱前需配置自定义 SMTP。[Supabase 邮件服务说明](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ### 500 MB 数据库容量管理
+
+云端去重需要在 Supabase SQL Editor 对现有项目执行 [supabase/sync-compact-runs.sql](./supabase/sync-compact-runs.sql)，然后重新执行 [supabase/database-usage.sql](./supabase/database-usage.sql)。新项目先运行 `sync.sql` 初始化，再按此顺序执行。迁移保留原有的 REST 读取接口和账号访问策略，既有行不重写。新写入的作答尽量共享练习组配置。升级前后的客户端都能读取完整题组。云端 SQL 尚未执行时，新版客户端仍可按原格式同步。
+
+用 `node scripts/storage-sample.mjs` 可比较 1,000 道样本在两种结构下的未压缩 JSON 体积。用 `node scripts/storage-sample.mjs --sql` 可生成 PostgreSQL 测量脚本，比较相同样本的表和索引占用。测量只使用临时表并回滚，不读取或修改真实学习记录。
 
 在项目的 Supabase SQL Editor 执行 [supabase/compact-sync-storage.sql](./supabase/compact-sync-storage.sql)，可让新写入的同步记录更早尝试 PostgreSQL 原生无损压缩。脚本只调整同步表存储策略，既有记录不重写，旧版客户端仍能读取。脚本最后会显示设置结果和同步表当前大小。实际节省取决于记录内容。 [PostgreSQL TOAST 文档](https://www.postgresql.org/docs/current/storage-toast.html)
 

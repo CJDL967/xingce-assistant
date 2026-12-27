@@ -1,6 +1,6 @@
 import { acceptCloudPreset, presetSyncRows } from "./preset-storage.js";
-import { readActivities, storeActivities, validActivity } from "./activities.js";
-import { mergeCloudAttempts, readAttempts, validAttempt } from "./learning.js";
+import { acknowledgeActivities, pendingActivities, readActivities, storeActivities, validActivity } from "./activities.js";
+import { acknowledgeAttempts, mergeCloudAttempts, pendingAttempts, readAttempts, validAttempt } from "./learning.js";
 import { acceptCloudPreference, localSyncPreferences } from "./sync-preferences.js";
 import { bindSyncAccount, deletedAttempts, saveSyncState, syncState } from "./sync-state.js";
 
@@ -314,18 +314,35 @@ export function createCloudSync(project, onStatus, onMerge) {
     return `${row.kind}:${row.id}${row.body === null ? ":deleted" : ""}`;
   }
 
-  async function localChanges(known, preferences) {
+  async function historyChanges(bootstrap) {
+    const [queuedAttempts, queuedActivities] = await Promise.all([pendingAttempts(), pendingActivities()]);
+    const queue = [...queuedAttempts, ...queuedActivities.map(body => ({ kind: "activity", id: body.id, body }))];
+    if (!bootstrap) return queue;
     const [attempts, activities, removed] = await Promise.all([readAttempts(), readActivities(), deletedAttempts()]);
-    const changes = [
+    const rows = new Map();
+    for (const row of [
       ...attempts.map(body => ({ kind: "attempt", id: body.id, body })),
       ...activities.map(body => ({ kind: "activity", id: body.id, body })),
       ...removed.map(id => ({ kind: "attempt", id, body: null })),
-    ].filter(row => !known.has(recordKey(row)));
+      ...queue,
+    ]) rows.set(`${row.kind}:${row.id}`, row);
+    return [...rows.values()];
+  }
+
+  function preferenceChanges(preferences) {
+    const changes = [];
     for (const row of [...localSyncPreferences(), ...presetSyncRows()]) {
       const last = preferences.get(row.id);
       if (last !== JSON.stringify(row.body)) changes.push({ ...row, seed: row.seed ?? (last === undefined) });
     }
     return changes;
+  }
+
+  async function acknowledgeHistoryRows(rows) {
+    await Promise.all([
+      acknowledgeAttempts(rows.filter(row => row.kind === "attempt")),
+      acknowledgeActivities(rows.filter(row => row.kind === "activity")),
+    ]);
   }
 
   async function measureOffline() {
@@ -334,9 +351,12 @@ export function createCloudSync(project, onStatus, onMerge) {
     const accountKey = `progress:${origin}:${session.user.id}`;
     try {
       const saved = await syncState(accountKey);
-      const changes = await localChanges(new Set(saved?.known), new Map(saved?.preferences));
+      const known = new Set(saved?.known);
+      const history = await historyChanges(saved?.recordFormat !== 6);
+      const count = history.filter(row => !known.has(recordKey(row))).length +
+        preferenceChanges(new Map(saved?.preferences)).length;
       if (ticket === offlineScan && active(expected) && !navigator.onLine) {
-        pendingCount = changes.length;
+        pendingCount = count;
         report();
       }
     } catch {
@@ -353,10 +373,13 @@ export function createCloudSync(project, onStatus, onMerge) {
     const accountKey = `progress:${origin}:${session.user.id}`;
     const checkpoint = await syncState(accountKey);
     // Replay records that an older client may have skipped before it supported their format.
-    let cursor = checkpoint?.recordFormat === 5 ? checkpoint.cursor : 0;
+    let cursor = [5, 6].includes(checkpoint?.recordFormat) ? checkpoint.cursor : 0;
+    let bootstrap = checkpoint?.recordFormat !== 6;
     const known = new Set(checkpoint?.known);
     const preferences = new Map(checkpoint?.preferences);
-    const saveProgress = () => saveSyncState(accountKey, { recordFormat: 5, cursor, known: [...known], preferences: [...preferences] });
+    const saveProgress = () => saveSyncState(accountKey, {
+      recordFormat: bootstrap ? 5 : 6, cursor, ...(bootstrap ? { known: [...known] } : {}), preferences: [...preferences],
+    });
     let merged = false;
 
     try {
@@ -387,7 +410,7 @@ export function createCloudSync(project, onStatus, onMerge) {
           merged = true;
         }
         if (activities.length) {
-          await storeActivities(activities);
+          await storeActivities(activities, { fromCloud: true });
           merged = true;
         }
         count = rows.length;
@@ -395,8 +418,10 @@ export function createCloudSync(project, onStatus, onMerge) {
       } while (count === pageSize && active(expected));
 
       if (!active(expected)) return;
-      const changes = await localChanges(known, preferences);
+      const history = await historyChanges(bootstrap);
       if (!active(expected)) return;
+      await acknowledgeHistoryRows(history.filter(row => known.has(recordKey(row))));
+      const changes = [...history.filter(row => !known.has(recordKey(row))), ...preferenceChanges(preferences)];
       pendingCount = changes.length;
       report();
       for (let index = 0; index < changes.length; index += pageSize) {
@@ -404,6 +429,7 @@ export function createCloudSync(project, onStatus, onMerge) {
         const batch = changes.slice(index, index + pageSize);
         await request("/rest/v1/rpc/xingce_sync_push", { changes: batch }, token);
         if (!active(expected)) return;
+        await acknowledgeHistoryRows(batch);
         for (const row of batch) {
           if (row.kind === "preference") preferences.set(row.id, JSON.stringify(row.body));
           else known.add(recordKey(row));
@@ -411,6 +437,8 @@ export function createCloudSync(project, onStatus, onMerge) {
         await saveProgress();
         if (navigator.onLine && active(expected)) pendingCount = changes.length - index - batch.length;
       }
+      bootstrap = false;
+      await saveProgress();
       lastSync = Date.now();
       report("学习记录已同步。");
     } finally {

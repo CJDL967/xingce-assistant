@@ -1,6 +1,8 @@
 import { validActivity } from "./activities.js";
+import { restoreAttempt, splitAttempt } from "./attempt-record.js";
+import { acknowledgeHistory, addHistoryRecord, openHistory, requestResult } from "./history-store.js";
 import { trackLocalWrite } from "./local-writes.js";
-import { deletedAttempts, markDeletedAttempts, syncState } from "./sync-state.js";
+import { deletedAttempts, markDeletedAttempts, matchingDeletedAttempts, syncState } from "./sync-state.js";
 import { topics } from "./questions.js";
 
 export const schemaVersion = 1;
@@ -206,57 +208,93 @@ export function serializeBackup(attempts, activities = []) {
 }
 
 const dbName = `xingce-assistant:${new URL("./", import.meta.url).pathname}`;
-let database;
+const storeConnection = openHistory(dbName, "attempts", db => db.createObjectStore("runs", { keyPath: "id" }));
 
-function storeConnection() {
-  database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open(dbName, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("attempts", { keyPath: "id" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  }).catch(error => {
-    database = undefined;
-    throw error;
-  });
-  return database;
+function expandAttempt(entry, run) {
+  if (!entry.sharedRun) return entry;
+  if (!run) throw new Error("Missing practice group");
+  const { sharedRun, ...compact } = entry;
+  return restoreAttempt(compact, run);
 }
 
 export async function readAttempts() {
   const db = await storeConnection();
-  const records = new Promise((resolve, reject) => {
-    const request = db.transaction("attempts").objectStore("attempts").getAll();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  const [items, removed] = await Promise.all([records, deletedAttempts().catch(() => [])]);
+  const transaction = db.transaction(["attempts", "runs"]);
+  const [items, runs, removed] = await Promise.all([
+    requestResult(transaction.objectStore("attempts").getAll()),
+    requestResult(transaction.objectStore("runs").getAll()),
+    deletedAttempts().catch(() => []),
+  ]);
   const hidden = new Set(removed);
-  return items.filter(item => !hidden.has(item.id));
+  const byId = new Map(runs.map(run => [run.id, run]));
+  return items.filter(item => !hidden.has(item.id)).map(item => expandAttempt(item, byId.get(item.run?.id)));
 }
 
 export function storeAttempts(attempts) {
   return trackLocalWrite(saveAttempts(attempts));
 }
 
-async function saveAttempts(attempts) {
+async function saveAttempts(attempts, fromCloud = false) {
+  if (!attempts.length) return 0;
+  const deleted = await matchingDeletedAttempts(attempts.map(item => item.id));
   const db = await storeConnection();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction("attempts", "readwrite");
+    const transaction = db.transaction(["attempts", "runs", "sync-queue"], "readwrite");
     const store = transaction.objectStore("attempts");
+    const runs = transaction.objectStore("runs");
+    const queue = transaction.objectStore("sync-queue");
     let added = 0;
     transaction.oncomplete = () => resolve(added);
     transaction.onabort = () => reject(transaction.error);
+    function add(entry) {
+      const pending = queue.get(entry.id);
+      pending.onsuccess = () => {
+        if (!pending.result?.removed) addHistoryRecord(store, entry, fromCloud ? null : queue, () => added++);
+      };
+    }
+    const groups = new Map();
     for (const item of attempts) {
-      const request = store.add(item);
-      request.onsuccess = () => added++;
-      request.onerror = event => {
-        if (request.error.name === "ConstraintError") {
-          event.preventDefault();
-          event.stopPropagation();
+      if (deleted.has(item.id)) continue;
+      if (!item.run) add(item);
+      else {
+        if (!groups.has(item.run.id)) groups.set(item.run.id, []);
+        groups.get(item.run.id).push(item);
+      }
+    }
+    for (const [id, items] of groups) {
+      const stored = runs.get(id);
+      stored.onsuccess = () => {
+        const shared = stored.result ?? splitAttempt(items[0]).run;
+        if (!stored.result) runs.add(shared);
+        const encoded = JSON.stringify(shared);
+        for (const original of items) {
+          const { entry, run } = splitAttempt(original);
+          add(JSON.stringify(run) === encoded ? { ...entry, sharedRun: true } : original);
         }
       };
     }
   });
 }
+
+export async function pendingAttempts() {
+  const db = await storeConnection();
+  const pending = await requestResult(db.transaction("sync-queue").objectStore("sync-queue").getAll());
+  const transaction = db.transaction("attempts");
+  const records = transaction.objectStore("attempts");
+  const items = await Promise.all(pending.filter(item => !item.removed).map(item => requestResult(records.get(item.id))));
+  const runs = db.transaction("runs").objectStore("runs");
+  const byId = new Map();
+  for (const item of items) {
+    if (item?.sharedRun && !byId.has(item.run.id)) byId.set(item.run.id, requestResult(runs.get(item.run.id)));
+  }
+  const changes = pending.filter(item => item.removed).map(({ id }) => ({ kind: "attempt", id, body: null }));
+  for (const item of items) {
+    if (item) changes.push({ kind: "attempt", id: item.id, body: expandAttempt(item, await byId.get(item.run?.id)) });
+  }
+  return changes;
+}
+
+export const acknowledgeAttempts = entries => acknowledgeHistory(storeConnection, entries);
 
 
 export function clearPractice(mode) {
@@ -265,29 +303,33 @@ export function clearPractice(mode) {
 
 async function deletePractice(mode) {
   const ids = (await readAttempts()).filter(entry => entry.run?.mode === mode).map(entry => entry.id);
-  // Write the deletion before removing the records so a crash cannot revive a cleared entry.
-  if (await syncState("account").catch(() => null)) await markDeletedAttempts(ids);
-  await eraseAttempts(ids);
+  const linked = Boolean(await syncState("account").catch(() => null));
+  await eraseAttempts(ids, linked);
+  if (linked) await markDeletedAttempts(ids);
 }
 
 export function mergeCloudAttempts(entries, removed) {
   return trackLocalWrite((async () => {
     await markDeletedAttempts(removed);
     await eraseAttempts(removed);
-    const hidden = new Set(await deletedAttempts());
-    return saveAttempts(entries.filter(entry => !hidden.has(entry.id)));
+    return saveAttempts(entries, true);
   })());
 }
 
-async function eraseAttempts(ids) {
+async function eraseAttempts(ids, enqueue = false) {
   if (!ids.length) return;
   const db = await storeConnection();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction("attempts", "readwrite");
+    const transaction = db.transaction(["attempts", "sync-queue"], "readwrite");
     const store = transaction.objectStore("attempts");
+    const queue = transaction.objectStore("sync-queue");
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
-    for (const id of ids) store.delete(id);
+    for (const id of ids) {
+      store.delete(id);
+      if (enqueue) queue.put({ id, removed: true });
+      else queue.delete(id);
+    }
   });
 }
 

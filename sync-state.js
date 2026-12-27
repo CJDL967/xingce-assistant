@@ -42,6 +42,17 @@ export async function bindSyncAccount(account) {
 
 export const deletedAttempts = () => transact("deleted-attempts", "readonly", store => store.getAllKeys());
 
+export async function matchingDeletedAttempts(ids) {
+  const db = await connection();
+  const store = db.transaction("deleted-attempts").objectStore("deleted-attempts");
+  const matches = await Promise.all(ids.map(id => new Promise((resolve, reject) => {
+    const request = store.getKey(id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  })));
+  return new Set(matches.filter(id => id !== undefined));
+}
+
 export function markDeletedAttempts(ids) {
   if (!ids.length) return Promise.resolve();
   return transact("deleted-attempts", "readwrite", store => {
