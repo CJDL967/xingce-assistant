@@ -492,6 +492,32 @@ try {
       return JSON.parse(localStorage.getItem(key)).round.config.questions.every(question => !seen.has(question.key));
     })`), true);
 
+    await page("daily");
+    await call("Emulation.setDeviceMetricsOverride", { ...smallPhone, height: 430 });
+    await exist('[data-mode="daily"] [name="minutes"][value="20"]');
+    await click('[data-mode="daily"] label:has([name="minutes"][value="20"])');
+    await click('[data-mode="daily"] button[type="submit"]');
+    await position("第 1/24");
+    await click('[data-plan-action="mark"]');
+    await click('[data-plan-action="skip"]');
+    await click('[data-plan-action="sheet"]');
+    assert.equal(await js('document.querySelectorAll(".plan-sheet-tile").length'), 24);
+    assert.equal(await js('getComputedStyle(document.querySelector(".plan-sheet")).gridTemplateColumns.split(" ").length'), 5);
+    assert.ok((await box('.plan-sheet-tile[data-value="0"]')).width >= 44);
+    assert.match(await contents('.plan-sheet-tile[data-value="0"]'), /已跳过.*标记/);
+    assert.equal(await contents('.plan-sheet-counts [data-state="skipped"] dd'), "1");
+    assert.equal(await js(`(() => {
+      const grid = document.querySelector(".plan-sheet");
+      const footer = document.querySelector(".plan-sheet-footer").getBoundingClientRect();
+      grid.scrollTop = grid.scrollHeight;
+      return grid.scrollTop > 0 && footer.bottom <= innerHeight && footer.top === document.querySelector(".plan-sheet-footer").getBoundingClientRect().top;
+    })()`), true, "短屏只滚动题号，底部按钮始终可见");
+    await click('[data-plan-action="marked-only"]');
+    assert.equal(await js('document.querySelectorAll(".plan-sheet-tile:not([hidden])").length'), 1);
+    await click('.plan-sheet-footer [data-plan-action="close"]');
+    await exist('.plan-training:not(:has(dialog[open]))');
+    await call("Emulation.setDeviceMetricsOverride", desktop);
+
     await page("mixed");
     await click("[data-plan-form] button[type=submit]");
     await exist("#plan-clock");
@@ -1453,9 +1479,11 @@ try {
   await page("home");
   await click('a[href="#daily"]');
   await exist(".plan-focus");
-  assert.equal(await js('document.querySelector(".plan-config details").open'), false);
-  await click(".plan-config summary");
-  await change("select[name=minutes]", 5);
+  assert.equal(await js('document.querySelectorAll(\'[data-mode="daily"] [name="minutes"]\').length'), 3);
+  assert.match(await contents('[data-mode="daily"] label:has([name="minutes"][value="5"])'), /8 题.*约 5 分钟/);
+  await change('[data-mode="daily"] [name="minutes"]', "5");
+  await call("Page.reload", { ignoreCache: false });
+  await exist('[data-mode="daily"] [name="minutes"][value="5"]:checked');
   await click("[data-plan-form] button[type=submit]");
   await exist(".plan-training");
   assert.match(await contents(".training-title span"), /1\/8/);
@@ -1485,6 +1513,7 @@ try {
   await page("daily");
   await exist(".plan-history a");
   assert.match(await contents(".plan-focus"), /今天已完成 1 组/);
+  await change('[data-mode="daily"] [name="minutes"]', "10");
 
   await page("home");
   await click('a[href="#mixed"]');

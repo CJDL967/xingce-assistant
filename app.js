@@ -10,6 +10,7 @@ import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "./
 import { generateQuestion, topics } from "./questions.js";
 import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { createCloudSync } from "./sync.js";
+import { archiveDraft, compareDrafts, completedLocalDraftCards, copyDraft, deferDraftSettlement, draftCards, localDraft, removeDraftArchive } from "./draft-sync.js";
 import { syncProject } from "./sync-config.js";
 
 const view = document.querySelector("#view");
@@ -17,6 +18,7 @@ const content = document.querySelector("#content");
 const appVersion = document.querySelector('meta[name="app-version"]').content;
 let updateMessage = "打开应用或回到前台时会自动检查。";
 let manualCheckRunning = false;
+let syncedDrafts = {};
 document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" class="dialog analysis-drawer" aria-labelledby="analysis-drawer-title">
     <div class="drawer-handle" aria-hidden="true"></div>
     <div class="dialog-inner">
@@ -199,7 +201,10 @@ function moduleCard([key, name, detail, tone, symbol]) {
     : `<a class="topic surface" href="#${key}">${children}</a>`;
 }
 
-const visiblePresets = () => readPresets().filter(item => !item.deleted);
+const visiblePresets = () => readPresets().filter(item => !item.deleted).map(item =>
+  item.recipe.mode === "mind" && item.recipe.game === "text" && item.label.startsWith("文字找差")
+    ? { ...item, label: item.label.replace(/^文字找差/, "文字找茬") }
+    : item);
 let savedPresets = visiblePresets();
 
 function persistPreset(item, message) {
@@ -239,13 +244,15 @@ function home() {
   const practiced = attempts.filter(item => item.selected !== null && dayKey(new Date(item.at)) === today).length;
   const { focus, finished } = dailyRecommendation(attempts);
   const quick = ["toFraction", "toPercent"];
+  const completedDrafts = completedLocalDraftCards(syncedDrafts, attempts);
   const pending = [
     ...trainingPlan.pendingRounds(),
     migration.pendingRound(),
     migration.pendingReview(),
     migration.pendingTable(),
     reasoning.pendingRound(),
-  ].filter(Boolean);
+  ].filter(item => item && !completedDrafts.some(completed => completed.href === item.href))
+    .concat(draftCards(syncedDrafts), completedDrafts.flatMap(item => item.cards));
   return `
     <header class="dashboard-head">
       <h1 tabindex="-1">学习工作台</h1>
@@ -265,12 +272,13 @@ function home() {
     </section>
     ${memoryShortcut()}
     ${pending.length ? `<ul class="home-resume" aria-label="可继续的练习">${pending.map(item => `<li>
-      <a class="surface resume-card" href="${item.href}">
-        <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}</span>
+      <a class="surface resume-card" href="${item.href}"${item.id ? ` data-resume-draft="${escape(item.id)}"` : ""}>
+        <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}${item.id ?
+          `<small>${item.archive ? "本机保留的草稿" : "其他设备"}${item.needsCopy ? " · 独立进度" : ""}</small>` : ""}</span>
         <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span>
           ${item.deadline ? `<time data-resume-deadline="${item.deadline}">${resumeCountdown(item.deadline)}</time>` : ""}<progress
           aria-label="本组已作答题数" value="${item.answered}" max="${item.amount}"></progress></span>
-        <span class="resume-label">${item.submitted ? "查看" : "继续"} ${icon("arrow")}</span>
+        <span class="resume-label">${item.submitted ? "查看" : item.needsCopy ? "另存继续" : "继续"} ${icon("arrow")}</span>
       </a></li>`).join("")}</ul>` : ""}
     </div>
     <section class="quick-panel" aria-labelledby="quick-title">
@@ -565,7 +573,7 @@ function cloudSettings() {
         <button class="secondary" type="submit"${disabled}>保存密码</button>
       </form>
       <p id="password-status" role="status">${escape(passwordMessage)}</p>
-    </details>` : `<p>用同一邮箱登录各台设备，合并已完成的练习记录。</p>
+    </details>` : `<p>用同一邮箱登录各台设备，同步练习记录和未完成的进度。</p>
     <form class="sync-login sync-password" data-sync-form="password">
       <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
       <label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label>
@@ -886,6 +894,7 @@ channel?.addEventListener("message", () => refreshAttempts());
 const trainingContext = {
   view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
+  deferTimedSettlement: draft => deferDraftSettlement("mixed", draft, syncedDrafts),
   async changed() {
     await refreshAttempts(false);
     channel?.postMessage("changed");
@@ -895,6 +904,28 @@ const migration = createMigration(trainingContext);
 const reasoning = createReasoning(trainingContext);
 const mind = createMind(trainingContext);
 const trainingPlan = createTrainingPlan(trainingContext);
+view.addEventListener("click", async event => {
+  const link = event.target.closest("[data-resume-draft]");
+  if (!link) return;
+  event.preventDefault();
+  const candidates = [...draftCards(syncedDrafts), ...completedLocalDraftCards(syncedDrafts, attempts).flatMap(item => item.cards)];
+  const item = candidates.find(entry => entry.id === link.dataset.resumeDraft);
+  if (!item) return notify("这份草稿已更新，请在首页重新选择。");
+  const { slot, draft } = item;
+  const previous = localDraft(slot);
+  try {
+    if (previous && !item.id.startsWith("local.") &&
+        (previous.id !== draft.id || !["same", "ahead"].includes(compareDrafts(slot, previous, draft)))) {
+      archiveDraft(slot, previous);
+    }
+    const state = item.needsCopy ? copyDraft(draft) : { ...draft, handoffFrom: item.device ?? draft.handoffFrom };
+    const restored = slot === "reasoning" ? await reasoning.adoptDraft(state, item.needsCopy) :
+      slot === "daily" || slot === "mixed" ? trainingPlan.adoptDraft(state) : migration.adoptDraft(slot, state);
+    if (!restored) return notify("无法读取这份练习草稿。");
+    if (item.archive && localDraft(slot)?.id === state.id) removeDraftArchive(item.id);
+    location.hash = item.href;
+  } catch { notify("草稿暂时无法保存，请重试。原有进度已保留。"); }
+});
 view.addEventListener("click", event => {
   const control = event.target.closest("[data-preset-start], [data-preset-remove]");
   if (!control) return;
@@ -925,6 +956,10 @@ let syncEmail;
 const cloudSync = createCloudSync(syncProject, state => {
   const emailChanged = syncEmail !== state.email;
   syncEmail = state.email;
+  if (emailChanged && !state.email) {
+    syncedDrafts = {};
+    if (route().page === "home" && !document.querySelector("dialog[open]")) render();
+  }
   const status = view.querySelector("#sync-status");
   if (!status) return;
   if (emailChanged) { render(); return; }
@@ -946,6 +981,11 @@ const cloudSync = createCloudSync(syncProject, state => {
   reasoning.reloadPreferences();
   await Promise.all([refreshAttempts(), mind.refresh()]);
   channel?.postMessage("changed");
+}, cloud => {
+  const revisions = value => Object.entries(value).map(([id, entry]) => `${id}:${entry.revision ?? "ended"}`).sort().join(" ");
+  const changed = revisions(cloud) !== revisions(syncedDrafts);
+  syncedDrafts = { ...cloud };
+  if (changed && route().page === "home" && !document.querySelector("dialog[open]")) render();
 });
 
 

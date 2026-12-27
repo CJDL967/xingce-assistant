@@ -1,4 +1,5 @@
 import { openDraftSlot } from "./draft-storage.js";
+import { closeSyncedDraft } from "./draft-sync.js";
 import { normalizeAnswer } from "./calculation.js";
 import { practiceRuns, storeAttempts } from "./learning.js";
 import { displayAnswer, formatMathText } from "./math-notation.js";
@@ -7,6 +8,7 @@ import { dailyRecommendation, entryOutcome, planQuestions, questionType, roundEn
 
 export const planPages = ["daily", "mixed", "plan-run", "plan-result"];
 const storageKey = `xingce:plan-draft:${new URL("./", import.meta.url).pathname}`;
+const dailyMinutesKey = `xingce:daily-minutes:${new URL("./", import.meta.url).pathname}`;
 const outcomes = { correct: "答对", wrong: "答错", skipped: "主动跳过", unanswered: "未作答" };
 const button = (action, text, kind = "secondary", attributes = "") =>
   `<button type="button" class="${kind}" data-plan-action="${action}" ${attributes}>${text}</button>`;
@@ -36,7 +38,7 @@ function readDrafts(raw) {
   return {};
 }
 
-export function createTrainingPlan({ view, escape, time, icon, panelSymbol, heading, openModal, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed }) {
+export function createTrainingPlan({ view, escape, time, icon, panelSymbol, heading, openModal, preferenceChoices, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed, deferTimedSettlement }) {
   const slot = openDraftSlot(storageKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
   const drafts = readDrafts(slot.read());
   let round;
@@ -50,6 +52,12 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
   let replacement;
   const pendingResults = {};
   const settings = { daily: { minutes: 10, level: "normal" }, mixed: { minutes: 5, level: "normal" } };
+  try {
+    const minutes = Number(localStorage.getItem(dailyMinutesKey));
+    if (Object.hasOwn(trainingLengths, minutes)) settings.daily.minutes = minutes;
+  } catch { /* Use the default practice length if storage is unavailable. */ }
+  const dailyLengths = Object.fromEntries(Object.entries(trainingLengths).map(([minutes, amount]) =>
+    [minutes, [`${amount} 题`, `约 ${minutes} 分钟`]]));
   const format = text => formatMathText(text, escape);
   const summaryTime = milliseconds => {
     const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
@@ -75,22 +83,23 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     const current = settings[mode];
     const { finished, focus } = daily ? dailyRecommendation(attempts()) : {};
     const underway = drafts[mode];
-    return `${heading(trainingModes[mode], daily ? "按近期正确率和用时安排练习，可随时暂停。" :
+    return `${heading(trainingModes[mode], daily ? "优先练薄弱题型，可随时暂停。" :
       "百化分、分化百、四则速算与资料计算混合出题。计时开始后，到时自动交卷。", "home")}
-      <section class="surface plan-panel">
+      <section class="surface plan-panel${daily ? " daily-plan-panel" : ""}">
+        <form class="plan-config" data-plan-form data-mode="${mode}">
+          ${daily ? preferenceChoices("minutes", "本组练习量", dailyLengths, current.minutes, "") : `
+          <details class="practice-more"${moreSettings.has(mode) ? " open" : ""}><summary>更多设置 <span class="practice-more-value">${current.minutes} 分钟 · ${trainingLengths[current.minutes]} 题</span></summary><div class="plan-settings-fields">
+          <label class="field"><span>限时</span>
+            <select name="minutes">${Object.entries(trainingLengths).map(([value, amount]) =>
+              `<option value="${value}" ${Number(value) === current.minutes ? "selected" : ""}>${value} 分钟 · ${amount} 题</option>`).join("")}</select></label>
+          <label class="field"><span>难度</span><select name="level">
+            ${Object.entries(trainingLevels).map(([value, label]) =>
+              `<option value="${value}" ${value === current.level ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          </div></details>`}
         ${daily ? `<div class="plan-focus">
           <h2>${finished ? `今天已完成 ${finished} 组` : "今天优先练"}</h2>
           <ul>${focus.map(item => `<li><strong>${escape(item.name)}</strong><span>${escape(item.reason)}</span></li>`).join("")}</ul>
         </div>` : ""}
-        <form class="plan-config" data-plan-form data-mode="${mode}">
-          <details class="practice-more"${moreSettings.has(mode) ? " open" : ""}><summary>更多设置 <span class="practice-more-value">${current.minutes} 分钟 · ${trainingLengths[current.minutes]} 题</span></summary><div class="plan-settings-fields">
-          <label class="field"><span>${daily ? "可用时间" : "限时"}</span>
-            <select name="minutes">${Object.entries(trainingLengths).map(([value, amount]) =>
-              `<option value="${value}" ${Number(value) === current.minutes ? "selected" : ""}>${value} 分钟 · ${amount} 题</option>`).join("")}</select></label>
-          ${daily ? "" : `<label class="field"><span>难度</span><select name="level">
-            ${Object.entries(trainingLevels).map(([value, label]) =>
-              `<option value="${value}" ${value === current.level ? "selected" : ""}>${label}</option>`).join("")}</select></label>`}
-          </div></details>
           <div class="config-actions glass"><div class="action-row">
             ${underway ? `<a class="primary" href="#plan-run/${mode}">${underway.finished === undefined ? "继续本组" : "查看交卷状态"}</a>` : ""}
             <button class="${underway ? "secondary" : "primary"}" type="submit">${underway ? "开始新一组" : "开始训练"} ${icon("arrow")}</button>
@@ -123,6 +132,9 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
 
   function questionScreen() {
     if (!round) return `${heading("继续练习", undefined, "home")}<p>暂无未提交的练习。</p>`;
+    if (round.mode === "mixed" && Date.now() >= round.deadline && deferTimedSettlement(round)) {
+      return `${heading("限时计算", undefined, "home")}<p>这组练习已在其他设备继续。可返回首页查看同步进度。</p>`;
+    }
     if (round.finished !== undefined) {
       return `${heading(trainingModes[round.mode], undefined, round.mode)}
         <div class="surface plan-panel"><p role="status">${saving.has(round.id) ? "正在保存结果…" : "本组已交卷，等待保存。"}</p>
@@ -240,7 +252,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     const now = Date.now();
     const clock = active && round === timed && view.querySelector("#plan-clock");
     if (clock) clock.textContent = summaryTime(timed.deadline - now);
-    if (now >= timed.deadline) settle(true, timed);
+    if (now >= timed.deadline && !deferTimedSettlement(timed)) settle(true, timed);
   }
 
   function watchDeadline() {
@@ -301,6 +313,10 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
 
   async function settle(expired = false, state = round) {
     if (!state || saving.has(state.id)) return;
+    if (state.mode === "mixed" && deferTimedSettlement(state)) {
+      if (round === state && active) notify("这组练习已在其他设备继续，请从首页选择要保存的进度。");
+      return;
+    }
     if (pending?.state === state) commitPending();
     if (state.finished === undefined) {
       const now = Date.now();
@@ -323,6 +339,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
       return;
     }
     pendingResults[completed.mode] = completed;
+    closeSyncedDraft(state.id);
     if (drafts[state.mode] === state) delete drafts[state.mode];
     checkpoint();
     await changed();
@@ -333,17 +350,33 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
 
   function sheet() {
     capture();
-    const remaining = round.items.filter(item => item.answer === undefined).length;
+    const answered = round.items.filter(item => item.answer !== undefined).length;
+    const skipped = round.items.filter(item => item.answer === undefined && item.skipped).length;
+    const remaining = round.items.length - answered;
     const marked = round.items.filter(item => item.marked).length;
     const modal = openModal("plan-sheet", "答题卡",
-      `<div class="action-row">
-        ${button("next-unanswered", `下一道未答 · ${remaining}`, "primary", remaining ? "" : "disabled")}
+      `<dl class="plan-sheet-counts">
+        <div data-state="answered"><dt>已答</dt><dd>${answered}</dd></div>
+        <div data-state="unanswered"><dt>未答</dt><dd>${remaining - skipped}</dd></div>
+        <div data-state="skipped"><dt>已跳过</dt><dd>${skipped}</dd></div>
+      </dl><div class="plan-sheet-toolbar">
+        <span>当前第 ${round.index + 1} 题</span>
         ${button("marked-only", `只看标记 · ${marked}`, "secondary", `aria-pressed="false"${marked ? "" : " disabled"}`)}
-      </div><div class="plan-sheet">${round.items.map((item, index) => {
-        const state = item.answer !== undefined ? "已答" : item.skipped ? "已跳过" : "未答";
-        return button("jump", `<strong>${index + 1}</strong><small>${state}${item.marked ? " · 标记" : ""}</small>`,
-          item.answer !== undefined ? "primary" : "secondary", `data-value="${index}" data-marked="${item.marked}"${index === round.index ? ' aria-current="step"' : ""}`);
-      }).join("")}</div>`);
+      </div><div class="plan-sheet" role="group" aria-label="题号">
+        ${round.items.map((item, index) => {
+          const state = item.answer !== undefined ? "answered" : item.skipped ? "skipped" : "unanswered";
+          const text = state === "answered" ? "已答" : state === "skipped" ? "已跳过" : "未答";
+          return button("jump", `<strong>${index + 1}</strong><small>${text}${item.marked ? '<span class="sr-only"> · 标记</span>' : ""}</small>`,
+            "plan-sheet-tile", `data-state="${state}" data-value="${index}" data-marked="${item.marked}" aria-label="第 ${index + 1} 题，${text}${item.marked ? "，已标记" : ""}"${index === round.index ? ' aria-current="step"' : ""}`);
+        }).join("")}
+      </div><div class="plan-sheet-footer">
+        ${button("close", "返回答题")}
+        ${button("next-unanswered", "下一道未答", "primary", remaining ? "" : "disabled")}
+      </div>`);
+    const grid = modal.querySelector(".plan-sheet");
+    const current = grid.querySelector('[aria-current="step"]');
+    const overflow = current.getBoundingClientRect().bottom - grid.getBoundingClientRect().bottom;
+    if (overflow > 0) grid.scrollTop = overflow + 4;
     modal.addEventListener("close", resumeTiming, { once: true });
   }
 
@@ -370,10 +403,16 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     }
     const form = event.target.closest("[data-plan-form]");
     if (!form) return;
-    if (form.querySelector(".practice-more").open) moreSettings.add(form.dataset.mode);
+    if (form.querySelector(".practice-more")?.open) moreSettings.add(form.dataset.mode);
     const minutes = Number(form.elements.minutes.value);
+    if (!Object.hasOwn(trainingLengths, minutes)) return;
     settings[form.dataset.mode] = { minutes, level: form.elements.level?.value ?? "normal" };
-    form.querySelector(".practice-more-value").textContent = `${minutes} 分钟 · ${trainingLengths[minutes]} 题`;
+    if (form.dataset.mode === "daily") {
+      try { localStorage.setItem(dailyMinutesKey, String(minutes)); }
+      catch { /* Continue with the selected length for this visit. */ }
+    } else {
+      form.querySelector(".practice-more-value").textContent = `${minutes} 分钟 · ${trainingLengths[minutes]} 题`;
+    }
   });
 
   view.addEventListener("toggle", event => {
@@ -463,6 +502,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
       for (const tile of control.closest("dialog").querySelectorAll("[data-marked]")) {
         tile.hidden = enabled && tile.dataset.marked !== "true";
       }
+      control.closest("dialog").querySelector(".plan-sheet").scrollTop = 0;
       return;
     }
     if (planAction === "next-unanswered") {
@@ -525,6 +565,13 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
 
   return {
     startPreset: recipe => requestStart(recipe.mode, recipe),
+    adoptDraft(state) {
+      if (!validDraft(state)) return false;
+      drafts[state.mode] = state;
+      checkpoint();
+      watchDeadline();
+      return true;
+    },
     pendingRounds: () => Object.values(drafts).map(state => ({
       href: `#plan-run/${state.mode}`, title: trainingModes[state.mode],
       amount: state.questions.length, answered: state.items.filter(item => item.answer !== undefined).length,

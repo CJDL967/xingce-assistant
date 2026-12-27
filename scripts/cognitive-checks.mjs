@@ -17,6 +17,12 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await click(`${mind("launch")}${mode ? `[data-mode="${mode}"]` : ""}`);
     await exist(".mind-meta");
   };
+  const launchLegacy = async game => {
+    await page(`mind/${game}`);
+    await click(".mind-custom summary");
+    await click("[data-mind-custom] button[type=submit]");
+    await exist(".mind-meta");
+  };
   const runAction = (action, value) => click(`${mind(action)}[data-value="${value}"]`);
   const quizContinue = async () => { await click(mind("quiz-next")); };
 
@@ -202,16 +208,19 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await js("Math.random = nativeRandom");
   console.log("通过 · 舒尔特3×3完成、滚动计时换数、瞬间记忆遮盖与误点、猜数字、24点模式/提示/重置与整组");
 
+  await page("thinking");
+  await textMatch('a[href="#mind/text"]', /文字找茬/, "文字找茬入口名称");
   await launch("text");
+  await textMatch(".training-title h1", /文字找茬/, "文字找茬训练标题");
   for (let i = 0; i < 5; i++) {
     const letters = await read(mind("quiz"));
     const odd = letters.findIndex(letter => letters.filter(item => item === letter).length === 1);
     await runAction("quiz", odd);
     await quizContinue();
   }
-  await textMatch(".feedback", /5\/5/, "文字找差完成");
+  await textMatch(".feedback", /5\/5/, "文字找茬完成");
 
-  await launch("sudoku");
+  await launchLegacy("sudoku");
   const givens = (await read(mind("sudoku-cell"))).map(value => Number(value) || 0);
   const answer = [...givens];
   const related = (a, b) => Math.floor(a / 4) === Math.floor(b / 4) || a % 4 === b % 4 ||
@@ -237,7 +246,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await click(mind("sudoku-check"));
   await textMatch(".feedback", /挑战成功/, "数独检查完成");
 
-  await launch("flash");
+  await launchLegacy("flash");
   await js("window.nativeNow = performance.now.bind(performance); window.fakeOffset = 0; performance.now = () => nativeNow() + fakeOffset");
   for (let group = 0; group < 5; group++) {
     let total = 0;
@@ -283,7 +292,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   }
   await textMatch(".feedback", /9\/10/, "斯特鲁普结算");
 
-  await launch("rotate");
+  await launchLegacy("rotate");
   for (let i = 0; i < 5; i++) {
     const cells = await js('[...document.querySelectorAll(".rotation-original i")].map(el => el.classList.contains("filled"))');
     const correct = [6, 3, 0, 7, 4, 1, 8, 5, 2].map(index => cells[index]).toString();
@@ -336,6 +345,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await page("mind-history");
   const saved = await until(async () => { const rows = await history(); return rows.length === 11 && rows; }, "思维训练十一项历史");
   assert.equal(new Set(saved.map(item => item.game)).size, 11);
+  await until(async () => (await read(".history-row h2")).includes("文字找茬"), "历史显示文字找茬");
   const back = saved.find(item => item.game === "nback");
   assert.deepEqual([back.mode, back.score, back.wrong, back.missed], ["2", 16, 1, 1]);
   await exist(".history-row");
@@ -356,7 +366,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await exist(".mind-meta");
   };
   const allCustom = () => history().then(rows => rows.filter(item => item.settings));
-  const untilEntry = game => until(async () => (await allCustom()).find(item => item.game === game), `保存自定义 ${game}`);
+  const untilEntry = game => until(async () => (await allCustom()).filter(item => item.game === game).sort((a, b) => b.at - a.at)[0], `保存自定义 ${game}`);
   const freezeClock = () => js("window.actualMindNow = performance.now.bind(performance); window.mindClock = performance.now(); performance.now = () => window.mindClock");
   const advanceClock = milliseconds => js(`window.mindClock += ${milliseconds}`);
   const thawClock = () => js("performance.now = window.actualMindNow");
@@ -497,6 +507,233 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   assert.equal(await js('document.querySelector("[name=digits]").value'), "3");
   await click(mind("custom-reset"));
   assert.equal(await js('document.querySelector("[name=digits]").value'), "5");
+
+  await page("mind/sudoku");
+  assert.equal(await js('document.querySelector("[data-sudoku-start] :checked").value'), "level2");
+  await click('[data-sudoku-start] button[type="submit"]');
+  await exist(".sudoku-nine");
+  assert.equal((await read(mind("sudoku-cell"))).length, 81);
+  assert.equal((await read(".sudoku-nine .given")).length, 38);
+  assert.equal(await fitsViewport(mind("sudoku-check")), true, JSON.stringify(await box(mind("sudoku-check"))));
+  await runAction("sudoku-value", 9);
+  assert.equal(await contents(".sudoku-nine .selected"), "9");
+  await click(mind("sudoku-reset"));
+  assert.equal(await contents(".sudoku-nine .selected"), "·");
+  await click(mind("sudoku-check"));
+  await exist("dialog[open]");
+  await click("dialog " + mind("close"));
+  await click(mind("sudoku-reveal"));
+  await click(mind("sudoku-show"));
+  await textMatch(".feedback", /已查看答案/, "9×9 数独显示答案");
+  assert.ok((await read(mind("sudoku-cell"))).every(value => /^[1-9]$/.test(value)));
+
+  for (const mode of ["level1", "level5", "level9"]) {
+    await launch("flash", mode);
+    let sum = 0;
+    for (let index = 0; index < 10; index++) {
+      const frame = `.flash-frame[data-step="${index}"]`;
+      await exist(frame);
+      const numbers = (await read(`${frame} span`)).map(value => Number(value.replace("−", "-")));
+      assert.equal(numbers.length, mode === "level9" ? 2 : 1);
+      sum += numbers.reduce((total, value) => total + value, 0);
+      await click(frame);
+    }
+    assert.equal(await fitsViewport(mind("quiz")), true);
+    await runAction("quiz", sum);
+    await textMatch(".mind-feedback", /回答正确/, "十屏闪电心算总和");
+    await quizContinue();
+    await textMatch(".feedback", /1\/1/, "十屏闪电心算结算");
+  }
+
+  await page("mind/memory");
+  assert.equal((await read(".mind-level")).length, 7);
+  await click('[data-mode="level7"]');
+  await exist(".mind-grid");
+  assert.equal((await read(mind("tile"))).length, 36);
+
+  await page("mind/stroop");
+  assert.equal((await read(".mind-level")).length, 9);
+  for (const mode of ["level2", "level3", "level4", "level5", "level6", "level7"]) {
+    await launch("stroop", mode);
+    await exist(mind("quiz"));
+  }
+  for (const mode of ["level8", "level9"]) {
+    await launch("stroop", mode);
+    const pairColors = await js(`[...document.querySelectorAll('${mind("stroop-pair")} span')].map(el => el.className)`);
+    if (mode === "level9") {
+      await click(mind("hide-pairs"));
+      assert.ok((await read(mind("stroop-pair"))).every(value => value === "?"));
+    }
+    for (const color of new Set(pairColors)) {
+      for (const index of pairColors.map((ink, index) => ink === color ? index : -1).filter(index => index >= 0)) {
+        await click(`${mind("stroop-pair")}[data-index="${index}"]`);
+      }
+    }
+    await textMatch(".mind-feedback", /全部配对正确/, "斯特鲁普配对反馈");
+    assert.match(await contents(".mind-meta"), /1\/1/);
+  }
+
+  for (const mode of ["level1", "level2"]) {
+    await launch("rotate", mode);
+    const shapes = await js('[...document.querySelectorAll(".rotation-original .rotation-pattern")].map(shape => shape.childElementCount)');
+    assert.deepEqual(shapes, { level1: [9, 9], level2: [9] }[mode]);
+    await exist(mind("quiz"));
+  }
+
+  async function checkRotationSheet(expected) {
+    await click(mind("rotation-review"));
+    const sheet = "dialog.rotation-sheet[open]";
+    await exist(sheet);
+    await textMatch(`${sheet} figcaption`, expected, "旋转动画解释叠合结果");
+    assert.ok(await js(`innerHeight - document.querySelector('${sheet}').getBoundingClientRect().bottom <= 12`));
+    await click(`${sheet} ${mind("rotation-replay")}`);
+    await exist(`${sheet} .replay-motion`);
+    await click(`${sheet} ${mind("close")}`);
+  }
+
+  function rotationKey(shape) {
+    const variants = [shape];
+    for (let turn = 1; turn < 4; turn++) {
+      shape = [6, 3, 0, 7, 4, 1, 8, 5, 2].map(index => shape[index]).join("");
+      variants.push(shape);
+    }
+    return variants.sort()[0];
+  }
+  const readPatterns = selector => js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(pattern =>
+    [...pattern.querySelectorAll("i")].map(cell => Number(cell.classList.contains("filled"))).join(""))`);
+
+  await launch("rotate", "level3");
+  await textMatch(".rotation-task", /旋转后也无法/, "大图分解说明旋转匹配规则");
+  for (let turn = 0; turn < 5; turn++) {
+    const [large] = await readPatterns(".divided-pattern");
+    const options = await readPatterns(".rotation-choices .rotation-pattern");
+    assert.equal(large.length, 36);
+    assert.equal(options.length, 4);
+    assert.equal(await fitsViewport(`${mind("quiz")}[data-value="3"]`), true);
+    const quadrants = [0, 3, 18, 21].map(start =>
+      rotationKey([0, 6, 12].map(offset => large.slice(start + offset, start + offset + 3)).join("")));
+    const answer = options.findIndex(tile => !quadrants.includes(rotationKey(tile)));
+    await runAction("quiz", turn === 0 ? (answer + 1) % 4 : answer);
+    await textMatch(".mind-feedback", turn === 0 ? /错误/ : /正确/, "大图分解当前题判分");
+    assert.equal(await js(`document.querySelector('${mind("quiz")}.correct').dataset.value`), String(answer));
+    if (turn === 0) {
+      assert.equal(await fitsViewport(mind("rotation-review")), true);
+      await checkRotationSheet(/完全重合/);
+    }
+    await quizContinue();
+  }
+  await textMatch(".feedback", /4\/5/, "大图分解整组结算");
+
+  await launch("rotate", "level4");
+  const cards = (await readPatterns(".rotation-match-grid .rotation-pattern")).map(rotationKey);
+  assert.equal(cards.length, 16);
+  const pickCard = index => click(`${mind("rotation-pair")}[data-index="${index}"]`);
+  assert.equal(await fitsViewport(`${mind("rotation-pair")}[data-index="15"]`), true);
+  await pickCard(0);
+  await exist(`${mind("rotation-pair")}[aria-pressed="true"]`);
+  await pickCard(0);
+  assert.equal(await js('document.querySelectorAll(".rotation-tile.selected").length'), 0);
+  await pickCard(0);
+  await pickCard(cards.findIndex(key => key !== cards[0]));
+  await textMatch(".mind-meta", /得分 0\/1/, "误配只增加尝试次数");
+  await textMatch(".rotation-match-status", /已匹配 0\/8/, "误配不推进");
+  await checkRotationSheet(/格不同/);
+  await until(() => js('!document.querySelector(".rotation-tile.miss")'), "误配后解除选中");
+  for (const [pairIndex, key] of [...new Set(cards)].entries()) {
+    for (const index of cards.flatMap((card, index) => card === key ? [index] : [])) await pickCard(index);
+    if (pairIndex < 7) {
+      await textMatch(".rotation-match-status", new RegExp(`已匹配 ${pairIndex + 1}/8`), "配对进度");
+      assert.equal(await js('document.querySelectorAll(".rotation-tile.matched:disabled").length'), 2 * (pairIndex + 1));
+    }
+  }
+  await textMatch(".feedback", /配齐 8 组 · 尝试 9 次/, "多组匹配自动结算");
+  await checkRotationSheet(/完全重合/);
+  await until(async () => (await history()).some(item => item.game === "rotate" && item.mode === "level4" &&
+    item.score === 8 && item.total === 9), "多组匹配离线成绩");
+  await click(mind("again"));
+  await textMatch(".rotation-match-status", /已匹配 0\/8/, "多组匹配重开");
+  await page("mind/rotate");
+  assert.equal((await read(".mind-level:not(:disabled)")).length, 9);
+  const fixedRandom = value => js(`window.unmockedRotationRandom ??= Math.random; Math.random = () => ${value}`);
+  const thawRandom = () => js("Math.random = window.unmockedRotationRandom");
+  await fixedRandom(0.65);
+  for (const mode of ["level5", "level6", "level8"]) {
+    await launch("rotate", mode);
+    const expected = await js(`import("./rotation-levels.js").then(m => {
+      const q = m.rotationLevelQuestion("${mode}", () => 0.65);
+      return Number.isInteger(q.answer) ? q.answer : q.options.indexOf(q.answer);
+    })`);
+    const buttons = await read(mind("quiz"));
+    assert.ok(buttons.length >= 3);
+    assert.equal(await fitsViewport(`${mind("quiz")}[data-value="${buttons.length - 1}"]`), true);
+    await runAction("quiz", expected);
+    await textMatch(".mind-feedback", /正确/, `${mode} 判分`);
+    if (mode === "level6") {
+      await checkRotationSheet(/按题目顺序旋转/);
+    }
+  }
+
+  await launch("rotate", "level7");
+  const puzzle = await js('import("./rotation-levels.js").then(m => m.rotationLevelQuestion("level7", () => 0.65))');
+  assert.equal(await fitsViewport(mind("rotation-turn")), true);
+  const pickPiece = index => click(`${mind("rotation-piece")}[data-index="${index}"]`);
+  const placePiece = index => click(`${mind("rotation-place")}[data-index="${index}"]`);
+  await pickPiece(0);
+  await placePiece(15);
+  await textMatch(".rotation-puzzle-status", /放不下/, "拼块超边界后可重试");
+  const pieceKey = points => Array.from({ length: 9 }, (_, index) =>
+    Number(points.some(([row, col]) => row * 3 + col === index))).join("");
+  for (const [index, piece] of puzzle.pieces.entries()) {
+    const tile = `${mind("rotation-piece")}[data-index="${index}"] .rotation-pattern`;
+    await pickPiece(index);
+    for (let i = 0; i < 4 && (await readPatterns(tile))[0] !== pieceKey(piece.solution); i++)
+      await click(mind("rotation-turn"));
+    assert.equal((await readPatterns(tile))[0], pieceKey(piece.solution));
+    await placePiece(piece.origin);
+    if (index === 0) {
+      await click(mind("rotation-undo"));
+      assert.equal(await js('document.querySelectorAll(".puzzle-cell.piece-A").length'), 0);
+      await pickPiece(index);
+      await placePiece(piece.origin);
+    }
+  }
+  await textMatch(".mind-feedback", /正确/, "三块拼块覆盖目标");
+  await quizContinue();
+
+  await fixedRandom(0.05);
+  await launch("rotate", "level9");
+  await exist(mind("rotation-skip"));
+  assert.equal(await fitsViewport(mind("rotation-submit")), true);
+  await click(mind("rotation-skip"));
+  const wrongChoice = await js(`import("./rotation-levels.js").then(m => {
+    const mode = m.mixRotationModes(() => 0.05)[1];
+    const q = m.rotationLevelQuestion(mode, () => 0.05, true);
+    const answer = Number.isInteger(q.answer) ? q.answer : q.options.indexOf(q.answer);
+    return (answer + 1) % q.options.length;
+  })`);
+  await runAction("quiz", wrongChoice);
+  await textMatch(".mind-feedback", /错误/, "混合题计入错题");
+  await click(mind("rotation-submit"));
+  await click(`dialog ${mind("rotation-confirm")}`);
+  await textMatch(".feedback", /答对 0\/8/, "提前交卷");
+  await js('document.querySelector("[data-rotation-filter]").value = "wrong"; document.querySelector("[data-rotation-filter]").dispatchEvent(new Event("change", {bubbles:true}))');
+  assert.equal((await read(".rotation-review-list li")).length, 1);
+  await js('document.querySelector("[data-rotation-filter]").value = "skipped"; document.querySelector("[data-rotation-filter]").dispatchEvent(new Event("change", {bubbles:true}))');
+  assert.equal((await read(".rotation-review-list li")).length, 7);
+  await until(async () => (await history()).some(item => item.mode === "level9" && item.rotationReview?.length === 8),
+    "限时混合离线保存逐题摘要");
+  await click(mind("again"));
+  await js("window.originalRotationNow = Date.now; Date.now = () => window.originalRotationNow() + 121000");
+  await textMatch(".feedback", /时间到/, "倒计时到期自动交卷");
+  await js("Date.now = window.originalRotationNow");
+  await thawRandom();
+  console.log("通过 · 图形旋转九档、小屏完整操作、底部动画解析、拼图撤回、限时交卷与离线复盘");
+
+  await until(async () => (await history()).filter(item => item.game === "flash" && item.mode.startsWith("level")).length === 3,
+    "离线保存新版闪电心算成绩");
+  await page("mind-history");
+  await textMatch(".history-list, main", /闪电心算/, "新版成绩可在历史查看");
+  console.log("通过 · 9×9 数独操作、闪电心算三类十屏流程、瞬间记忆七档、斯特鲁普九档入口及配对、图形旋转大图分解五题、多组匹配 8 组和离线成绩");
 
   await page("reasoning");
   await click('a[href="#reasoning-run"].primary');

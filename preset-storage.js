@@ -1,4 +1,5 @@
 import { analysisTypes, difficultyLabels, fillQuestionLimits, practicalTypes, presets, validateCustom } from "./calculation.js";
+import { mindLevel } from "./mind-levels.js";
 import { checkMindSettings, mindFields } from "./mind-settings.js";
 import { reasoningTypes } from "./reasoning.js";
 import { trainingLengths, trainingLevels } from "./training-plan.js";
@@ -11,7 +12,8 @@ function validRecipe(recipe) {
   if (!recipe || typeof recipe !== "object" || JSON.stringify(recipe).length > 3000) return false;
   const { mode, amount, selected, layout, pen } = recipe;
   if (mode === "mind") return Object.hasOwn(mindFields, recipe.game) && recipe.options &&
-    Boolean(checkMindSettings(recipe.game, recipe.options).values);
+    Boolean(checkMindSettings(recipe.game, recipe.options).values) &&
+    (recipe.level === undefined || Boolean(mindLevel(recipe.game, recipe.level)));
   if (mode === "reasoning") return Array.isArray(selected) && selected.length > 0 &&
     selected.length <= Object.keys(reasoningTypes).length && selected.every(item => Object.hasOwn(reasoningTypes, item)) &&
     layoutValid(layout) && typeof pen === "boolean";

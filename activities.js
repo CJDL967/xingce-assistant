@@ -1,3 +1,4 @@
+import { mindLevel } from "./mind-levels.js";
 import { mindNames, nBackLevels, nBackTrials } from "./mind-model.js";
 import { validMindRecordSettings } from "./mind-settings.js";
 import { trackLocalWrite } from "./local-writes.js";
@@ -10,12 +11,17 @@ const modeKeys = { schulte: ["3", "4", "5", "6", "7", "8", "9"], memory: ["3", "
 export function validActivity(entry) {
   const count = (value, max) => Number.isSafeInteger(value) && value >= 0 && value <= max;
   return entry && typeof entry.id === "string" && entry.id.length > 0 && entry.id.length <= 100 &&
-    Object.hasOwn(mindNames, entry.game) && (modeKeys[entry.game] ?? ["standard"]).includes(entry.mode) &&
+    Object.hasOwn(mindNames, entry.game) && ((modeKeys[entry.game] ?? ["standard"]).includes(entry.mode) || Boolean(mindLevel(entry.game, entry.mode))) &&
     count(entry.at, 8.64e15) && count(entry.elapsed, Number.MAX_SAFE_INTEGER) &&
     count(entry.total, 10000) && count(entry.score, 10000) &&
     typeof entry.passed === "boolean" && (entry.total === 0 || entry.score <= entry.total) &&
     (entry.settings === undefined || validMindRecordSettings(entry.game, entry.mode, entry.settings)) &&
     (entry.settings?.amount === undefined || entry.total === entry.settings.amount) &&
+    (entry.rotationReview === undefined || entry.game === "rotate" && entry.mode === "level9" &&
+      Array.isArray(entry.rotationReview) && entry.rotationReview.length === entry.total && entry.total <= 30 &&
+      entry.rotationReview.every(item => item && ["level2", "level3", "level4", "level5", "level6", "level8"].includes(item.mode) &&
+        ["right", "wrong", "skipped"].includes(item.outcome) && count(item.elapsed, Number.MAX_SAFE_INTEGER)) &&
+      entry.rotationReview.filter(item => item.outcome === "right").length === entry.score) &&
     (entry.game !== "nback" || entry.total === (entry.settings?.amount ?? nBackTrials) && count(entry.wrong, entry.total) &&
       count(entry.missed, entry.total) && entry.score + entry.wrong + entry.missed === entry.total);
 }

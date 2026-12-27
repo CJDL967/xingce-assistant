@@ -1,4 +1,5 @@
 import { openDraftSlot } from "./draft-storage.js";
+import { closeSyncedDraft } from "./draft-sync.js";
 import { analysisTypes, defaultCustom, difficultyLabels, fillQuestionLimits, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
 import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
 
@@ -646,6 +647,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       await storeAttempts(round.entries);
       await changed();
       round.saved = true;
+      closeSyncedDraft(round.id);
       if (round.queue) {
         saveReviewDraft(round);
         redraw(true);
@@ -895,6 +897,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       if (selected.length) await storeAttempts(selected);
       if (selected.length) await changed();
       state.confirmed = true;
+      closeSyncedDraft(state.id);
     } catch {
       notify("学习记录暂未保存，请重试。");
     } finally {
@@ -1424,6 +1427,31 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   return {
     startPreset: recipe => startNew(recipe.mode, recipe),
+    adoptDraft(slot, state) {
+      if (slot === "table") {
+        const restored = loadTableDraft(JSON.stringify({ version: 1, active: "random", modes: { random: state } })).active;
+        if (!restored) return false;
+        table = tableModes.random = restored;
+        saveTableDraft();
+        return true;
+      }
+      const queue = slot === "review";
+      const snapshot = loadDraft(JSON.stringify({ version: 1, round: state }), queue);
+      if (!snapshot) return false;
+      if (snapshot.choice !== undefined && snapshot.index + 1 < snapshot.config.amount) {
+        snapshot.index++;
+        snapshot.choice = undefined;
+        snapshot.display = undefined;
+        snapshot.active = 0;
+      }
+      round = undefined;
+      if (queue) saveReviewDraft(snapshot);
+      else {
+        draft = snapshot;
+        regularSlot.write(JSON.stringify({ version: 1, round: draft }));
+      }
+      return true;
+    },
     reloadPreferences: () => Object.assign(pref, loadPreferences()),
     startReview,
     startSkill({ mode, skill, label, questions }, replace = false) {
@@ -1446,6 +1474,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       if (!isRoundPage(currentPage) || nextPage === currentPage || !round) return true;
       if (round.saving) return false;
       clearTimeout(advance);
+      clearInterval(timer);
       saveDraft();
       if (!round.saved || round.queue) round = undefined;
       return true;
@@ -1470,8 +1499,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       currentPage = page;
       if (isRoundPage(page)) resumeDraft(page);
       if (isRoundPage(page) && round && !round.saved) timer = setInterval(() => {
-        const element = view.querySelector(".run-timer");
-        if (element) element.textContent = timerText();
+        const element = view.querySelector(".configured-round .run-timer");
+        if (round && element) element.textContent = timerText();
       }, 125);
       if (Object.hasOwn(pref, page)) return configure(page);
       if (isRoundPage(page)) return runView();

@@ -67,7 +67,9 @@ export function cloudFixture() {
     if (url.pathname === "/rest/v1/xingce_sync_records") {
       pulls++;
       const cursor = Number(url.searchParams.get("revision").slice(3));
-      return reply(200, [...stored.values()].filter(row => row.revision > cursor)
+      const onlyDrafts = url.searchParams.get("id") === "like.draft.*";
+      return reply(200, [...stored.values()].filter(row => row.revision > cursor &&
+          (!onlyDrafts || row.kind === "preference" && row.id.startsWith("draft.")))
         .sort((first, second) => first.revision - second.revision).slice(0, Number(url.searchParams.get("limit")))
         .map(({ runRef, ...row }) => runRef ? { ...row, body: restoreAttempt(row.body, groups.get(runRef)) } : row));
     }
@@ -408,4 +410,173 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await until(() => fixture.records.has("attempt:quota-held"), "云端恢复后补传本地待同步记录");
   await status("已同步");
   console.log("通过 · 旧版容量接口兼容，同步表占用拆分、90% 备份入口及额度恢复后补传");
+
+  const draftRow = (slot, id) => [...fixture.records.values()].find(row =>
+    row.id.startsWith("draft.slot.") && row.body?.slot === slot && row.body.draft?.id === id);
+  const localRound = () => js('JSON.parse(localStorage.getItem("xingce:round-draft:" + location.pathname))?.round');
+  const roundPosition = index => until(async () => (await contents(".training-title span")) === `${index} / 10`, `第 ${index} 题`);
+  const typeAnswer = async (explicit) => {
+    const round = await localRound();
+    const answer = explicit ?? round.config.questions[round.index].answer;
+    await js(`(() => {
+      const input = document.querySelector(".numeric-answer");
+      input.value = ${JSON.stringify(answer)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await click('[data-m="numeric-submit"]');
+    await exist('[data-m="next"]');
+    await click('[data-m="next"]');
+  };
+  await js('location.hash = "#calc"');
+  await click(".practice-more summary");
+  await click('[name="amount"][value="10"]');
+  await click('[name="pace"][value="manual"]');
+  await network(true);
+  await click('[data-m="start"]');
+  await roundPosition(1);
+  for (let index = 1; index <= 4; index++) {
+    await typeAnswer();
+    await roundPosition(index + 1);
+  }
+  const phoneDraft = await localRound();
+  assert.equal(draftRow("round", phoneDraft.id), undefined);
+  assert.ok(![...fixture.records.values()].some(row => row.body?.run?.id === phoneDraft.id));
+  await js('location.hash = "#home"');
+  await exist('.home-resume a[href="#round"]');
+  await call("Page.reload", { ignoreCache: false });
+  await exist('.home-resume a[href="#round"]');
+  assert.equal((await localRound()).entries.length, 4);
+  await network(false);
+  await until(() => draftRow("round", phoneDraft.id)?.body.draft.entries.length === 4, "第一台设备补传四题草稿");
+
+  await navigate(1);
+  const previousTablet = await localRound();
+  await js(`(async () => {
+    const { syncState, saveSyncState } = await import("./sync-state.js");
+    const key = "progress:" + location.origin + ":fixture-user";
+    const { draftProtocol, drafts, ...checkpoint } = await syncState(key);
+    await saveSyncState(key, { ...checkpoint, cursor: ${Math.max(...[...fixture.records.values()].map(row => row.revision))} });
+  })()`);
+  await call("Page.reload", { ignoreCache: false });
+  await exist("#sync-status");
+  await js('location.hash = "#home"');
+  const remoteRound = '.home-resume a[data-resume-draft$=".round"]';
+  await until(async () => /4\/10/.test(await contents(remoteRound) ?? ""), "第二台设备看到四题进度");
+  await network(true);
+  await call("Page.reload", { ignoreCache: false });
+  await exist(remoteRound);
+  await click(remoteRound);
+  await roundPosition(5);
+  const resumed = await localRound();
+  assert.equal(resumed.id, phoneDraft.id);
+  assert.deepEqual(resumed.config.questions, phoneDraft.config.questions);
+  assert.deepEqual(resumed.entries, phoneDraft.entries);
+  if (previousTablet) assert.equal(await js(`Object.keys(localStorage).some(key => key.includes(":archive:") &&
+    JSON.parse(localStorage.getItem(key))?.draft.id === ${JSON.stringify(previousTablet.id)})`), true);
+  for (let index = 5; index <= 10; index++) {
+    await roundPosition(index);
+    await typeAnswer();
+  }
+  await click('dialog [data-m="finish"]');
+  await exist(".review-card");
+  assert.equal(await js('document.querySelectorAll(".review-card").length'), 10);
+  assert.ok(![...fixture.records.values()].some(row => row.body?.run?.id === phoneDraft.id));
+  await network(false);
+  await until(() => fixture.records.has(`preference:draft.end.${phoneDraft.id}`), "同步交卷状态");
+  await until(() => [...fixture.records.values()].filter(row => row.body?.run?.id === phoneDraft.id).length === 10,
+    "第二台设备补传完整十题成绩");
+  await navigate(0);
+  await until(async () => (await ids()).includes(`${phoneDraft.id}:10`), "第一台设备收到完整练习");
+  await js('location.hash = "#home"');
+  assert.equal(await js(`[...document.querySelectorAll("[data-resume-draft]")].some(a =>
+    a.textContent.includes("其他设备") && a.textContent.includes("基础计算"))`), false);
+  console.log("通过 · 第一台设备离线答四题，刷新保留，重连后第二台设备离线从原题组第五题续练，交卷回传并保留被切换草稿");
+
+  await js('location.hash = "#calc"');
+  await click('[data-m="start"]');
+  const replaceRound = 'dialog [data-m="confirm-new"]';
+  if (await js(`Boolean(document.querySelector(${JSON.stringify(replaceRound)}))`)) await click(replaceRound);
+  await roundPosition(1);
+  await typeAnswer();
+  await roundPosition(2);
+  const shared = await localRound();
+  await js('location.hash = "#home"');
+  await until(() => draftRow("round", shared.id)?.body.draft.entries.length === 1, "同步分歧测试的共同起点");
+
+  await navigate(1);
+  await js('location.hash = "#home"');
+  await until(async () => /1\/10/.test(await contents(remoteRound) ?? ""), "第二台设备看见共同起点");
+  await network(true);
+  await click(remoteRound);
+  await roundPosition(2);
+  await typeAnswer();
+  await roundPosition(3);
+  const correctBranch = await localRound();
+
+  // Both browser scopes are still offline and can advance independently.
+  await call("Page.navigate", { url: device[0] + "#round" });
+  await roundPosition(2);
+  await typeAnswer("-9999");
+  await roundPosition(3);
+  await js('location.hash = "#home"');
+  await network(false);
+  await until(() => draftRow("round", shared.id)?.body.draft.entries[1]?.selected === "-9999", "同步第一台设备的独立答案");
+
+  await navigate(1);
+  await js('location.hash = "#home"');
+  const conflicting = `${remoteRound}:has(.resume-label)`;
+  await until(async () => /另存继续/.test(await contents(conflicting) ?? ""), "两份进度分开显示");
+  await click(conflicting);
+  await roundPosition(3);
+  const copied = await localRound();
+  assert.notEqual(copied.id, shared.id);
+  assert.equal(copied.entries[1].selected, "-9999");
+  assert.equal(await js(`Object.keys(localStorage).some(key => key.includes(":archive:") &&
+    JSON.parse(localStorage.getItem(key))?.draft.entries[1]?.selected === ${JSON.stringify(correctBranch.entries[1].selected)})`), true);
+  console.log("通过 · 同一题组两台设备离线填写不同答案，恢复联网后保留两份草稿，并可另存为独立题组");
+
+  const readDraft = (name, expression) => js(`JSON.parse(localStorage.getItem("xingce:${name}:" + location.pathname))${expression}`);
+  await js('location.hash = "#reasoning"');
+  await click('[data-reason="start"]');
+  await click('[data-reason="choice"][data-value="0"]');
+  await click('[data-reason="confirm"]');
+  await click('[data-reason="next"]');
+  const reasoning = await readDraft("reasoning-draft", ".session");
+  assert.equal(reasoning.index, 1);
+  await js('location.hash = "#one-table/random"');
+  await exist(".one-table-guided");
+  await js(`(() => {
+    const input = document.querySelector(".numeric-answer");
+    input.value = "123";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await click('[data-m="field-save-next"]');
+  const table = await readDraft("table-draft", ".modes.random");
+  await js('location.hash = "#mixed"');
+  await click("[data-plan-form] button[type=submit]");
+  await click('[data-plan-action="skip"]');
+  const timed = await readDraft("plan-draft", ".drafts.mixed");
+  await js('location.hash = "#home"');
+  await until(() => draftRow("reasoning", reasoning.id)?.body.draft.index === 1 &&
+    draftRow("table", table.id)?.body.draft.answers[0] === "123" &&
+    draftRow("mixed", timed.id)?.body.draft.deadline === timed.deadline, "同步数字推理、一表通算及限时草稿");
+  await navigate(0);
+  await js('location.hash = "#home"');
+  await click('[data-resume-draft$=".reasoning"]');
+  await exist('[data-reason="choice"]');
+  const restoredReasoning = await readDraft("reasoning-draft", ".session");
+  assert.deepEqual([restoredReasoning.id, restoredReasoning.index, restoredReasoning.entries], [reasoning.id, 1, reasoning.entries]);
+  await js('location.hash = "#home"');
+  await click('[data-resume-draft$=".table"]');
+  await exist(".one-table-guided");
+  const restoredTable = await readDraft("table-draft", ".modes.random");
+  assert.deepEqual([restoredTable.id, restoredTable.data, restoredTable.answers, restoredTable.index],
+    [table.id, table.data, table.answers, table.index]);
+  await js('location.hash = "#home"');
+  await click('[data-resume-draft$=".mixed"]');
+  await exist("#plan-clock");
+  const restoredTimed = await readDraft("plan-draft", ".drafts.mixed");
+  assert.deepEqual([restoredTimed.id, restoredTimed.index, restoredTimed.deadline, restoredTimed.items[0].skipped],
+    [timed.id, timed.index, timed.deadline, true]);
+  console.log("通过 · 跨端恢复数字推理题组、一表通算数据和输入，以及限时组原截止时间");
 }

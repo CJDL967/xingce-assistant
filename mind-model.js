@@ -1,7 +1,7 @@
 import { between, shuffle } from "./reasoning.js";
 
 export const mindGroups = [
-  ["找数能力", { schulte: "舒尔特方格", rolling: "滚动舒尔特", text: "文字找差" }],
+  ["找数能力", { schulte: "舒尔特方格", rolling: "滚动舒尔特", text: "文字找茬" }],
   ["推理能力", { sudoku: "数独", guess: "猜数字", twentyfour: "24点" }],
   ["工作记忆", { memory: "瞬间记忆", flash: "闪电心算", nback: "N 步回溯", span: "数字广度" }],
   ["注意力", { stroop: "斯特鲁普", rotate: "图形旋转" }],
@@ -109,25 +109,58 @@ export function puzzle24(mode, { random = Math.random, previous = "" } = {}) {
 }
 
 export function sudokuSolutions(input, limit = 2) {
-  const board = [...input];
-  const related = (index, i) => Math.floor(index / 4) === Math.floor(i / 4) || index % 4 === i % 4 ||
-    Math.floor(index / 8) === Math.floor(i / 8) && Math.floor(index % 4 / 2) === Math.floor(i % 4 / 2);
-  function solve() {
-    const vacancy = board.indexOf(0);
-    if (vacancy === -1) return 1;
-    let total = 0;
-    for (let value = 1; value <= 4 && total < limit; value++) {
-      if (board.some((cell, index) => cell === value && related(vacancy, index))) continue;
-      board[vacancy] = value;
-      total += solve();
-      board[vacancy] = 0;
+  const size = Math.sqrt(input.length);
+  if (![4, 9].includes(size)) return 0;
+  const boxSize = Math.sqrt(size);
+  const rows = new Int32Array(size), columns = new Int32Array(size), boxes = new Int32Array(size);
+  const full = (1 << size) - 1;
+  const cells = input.map((value, index) => {
+    const row = Math.floor(index / size), column = index % size;
+    return { value, row, column, box: Math.floor(row / boxSize) * boxSize + Math.floor(column / boxSize) };
+  });
+  const blanks = [];
+  function toggle({ row, column, box }, bit) {
+    rows[row] ^= bit;
+    columns[column] ^= bit;
+    boxes[box] ^= bit;
+  }
+  const available = ({ row, column, box }) => full & ~(rows[row] | columns[column] | boxes[box]);
+  for (const cell of cells) {
+    if (!Number.isInteger(cell.value) || cell.value < 0 || cell.value > size) return 0;
+    if (cell.value === 0) blanks.push(cell);
+    else {
+      const bit = 1 << (cell.value - 1);
+      if (!(available(cell) & bit)) return 0;
+      toggle(cell, bit);
     }
+  }
+  const countBits = Array.from({ length: full + 1 }, (_, value) => value.toString(2).replaceAll("0", "").length);
+  function solve(depth) {
+    if (depth === blanks.length) return 1;
+    let best = depth, options = available(blanks[depth]);
+    for (let index = depth + 1; index < blanks.length && countBits[options] > 1; index++) {
+      const mask = available(blanks[index]);
+      if (countBits[mask] < countBits[options]) { best = index; options = mask; }
+    }
+    if (!options) return 0;
+    [blanks[depth], blanks[best]] = [blanks[best], blanks[depth]];
+    const cell = blanks[depth];
+    let total = 0;
+    while (options && total < limit) {
+      const bit = options & -options;
+      options ^= bit;
+      toggle(cell, bit);
+      total += solve(depth + 1);
+      toggle(cell, bit);
+    }
+    [blanks[depth], blanks[best]] = [blanks[best], blanks[depth]];
     return total;
   }
-  return board.some((value, index) => value && board.some((other, i) => i !== index && other === value && related(index, i))) ? 0 : solve();
+  return solve(0);
 }
 
-export function sudoku(random = Math.random, clues = 7) {
+export function sudoku(random = Math.random, clues = 7, size = 4) {
+  if (size === 9) return sudokuNine(random, clues);
   const digits = shuffle([1, 2, 3, 4], random);
   const rows = [0, 1, 2, 3];
   const order = random() < .5 ? rows : [2, 3, 0, 1];
@@ -144,6 +177,23 @@ export function sudoku(random = Math.random, clues = 7) {
     const others = shuffle(rows.flatMap(row => rows.map(column => row * 4 + column)).filter(index => !fixed.has(index)), random);
     for (const index of others.slice(0, clues - fixed.size)) fixed.add(index);
     return { answer, givens: answer.map((value, index) => fixed.has(index) ? value : 0) };
+  }
+  return { answer, givens };
+}
+
+function sudokuNine(random, clues) {
+  const axis = () => shuffle([0, 1, 2], random).flatMap(band =>
+    shuffle([0, 1, 2], random).map(offset => band * 3 + offset));
+  const digits = shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9], random);
+  const columns = axis();
+  const answer = axis().flatMap(row => columns.map(column => digits[(row * 3 + Math.floor(row / 3) + column) % 9]));
+  const givens = [...answer];
+  let remaining = givens.length;
+  for (const cell of shuffle(givens.map((_, index) => index), random)) {
+    if (remaining <= clues) break;
+    givens[cell] = 0;
+    if (sudokuSolutions(givens) === 1) remaining--;
+    else givens[cell] = answer[cell];
   }
   return { answer, givens };
 }
@@ -179,7 +229,8 @@ export function stroopQuestion(random = Math.random, count = 5) {
 }
 
 export function rotateClockwise(pattern) {
-  return pattern.map((_, i) => pattern[(2 - i % 3) * 3 + Math.floor(i / 3)]);
+  const size = Math.sqrt(pattern.length);
+  return pattern.map((_, i) => pattern[(size - 1 - i % size) * size + Math.floor(i / size)]);
 }
 
 export function rotationQuestion(random = Math.random, angle = 90) {

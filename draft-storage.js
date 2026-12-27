@@ -51,9 +51,11 @@ export function openDraftSlot(key, onFallback = () => {}) {
       try {
         // If another tab advanced this slot, retain this tab's work separately.
         if (!isolated && localStorage.getItem(key) === baseline) {
+          if (raw === baseline) return;
           if (raw === null) localStorage.removeItem(key);
           else localStorage.setItem(key, raw);
           baseline = raw;
+          if (typeof window !== "undefined") window.dispatchEvent(new Event("xingce:draft-changed"));
           return;
         }
       } catch { /* Fall back to the current tab. */ }

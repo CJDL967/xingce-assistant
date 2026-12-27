@@ -1,4 +1,5 @@
 import { openDraftSlot } from "./draft-storage.js";
+import { closeSyncedDraft } from "./draft-sync.js";
 import { reasoningSet, reasoningTypes, shuffle } from "./reasoning.js";
 import { storeAttempts, summarize } from "./learning.js";
 import { formatMathText } from "./math-notation.js";
@@ -320,6 +321,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
         if (session.index === 9) {
           const id = session.id;
           session = undefined;
+          closeSyncedDraft(id);
           slot.write(null);
           location.replace(`#reasoning-result/${encodeURIComponent(id)}`);
         } else {
@@ -369,6 +371,25 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
 
   return {
     startPreset: launch,
+    async adoptDraft(state, forked = false) {
+      if (state.questions?.length !== 10 || !state.questions[state.index] || !Object.hasOwn(layouts, state.recipe?.layout) ||
+          !Array.isArray(state.entries)) return false;
+      if (forked && state.entries.length) {
+        await storeAttempts(state.entries);
+        await changed();
+      }
+      session = { ...state, tick: null, saving: false };
+      points = [];
+      if (session.entries[session.index] && session.index < 9) {
+        session.index++;
+        session.selection = undefined;
+        session.reveal = false;
+        session.hotkeys = hotkeys(session.recipe.layout);
+        session.active = 0;
+      }
+      checkpoint();
+      return true;
+    },
     pendingRound: () => session ? { href: "#reasoning-run", title: "数字推理专项", answered: session.entries.length, amount: 10 } : null,
     reloadPreferences: () => Object.assign(pref, getPrefs()),
     render(page, key) {

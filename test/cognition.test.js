@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { compareRotation, decompositionReplay, foldCubeNet, mixRotationModes, piecePlacement, turnPiece } from "../rotation-levels.js";
+import { flashLevelQuestion, mindLevels, rotationLevelQuestion, stroopLevelQuestion } from "../mind-levels.js";
 import { reasoningSet, reasoningTypes } from "../reasoning.js";
 import { combine, compareGuess, fraction, memoryHit, mentalQuestion, nBackSequence, nBackTrials, operations, puzzle24, rollingHit, rotateClockwise,
   rotationQuestion, secretDigits, solution24, spanQuestion, spotQuestion, stroopQuestion, sudoku, sudokuSolutions, tiles, validGuess } from "../mind-model.js";
@@ -48,7 +50,7 @@ test("思维自定义设置按项目校验，旧成绩和带配置的成绩均�
   assert.deepEqual(decodeBackup(serializeBackup([], [entry])).activities, [entry]);
 });
 
-test("按自定义参数生成数字广度、心算、找差、猜数、数独和旋转", () => {
+test("按自定义参数生成数字广度、心算、找茬、猜数、数独和旋转", () => {
   const rng = random(72);
   const span = spanQuestion(() => 0, 12, true);
   assert.equal(span.answer, "000000000000");
@@ -170,4 +172,150 @@ test("活动成绩按项目和关卡计算最佳，备份兼容旧记录", () =>
     { best: 2000, today: 3000 });
   assert.deepEqual(decodeBackup(serializeBackup([], [record])), { attempts: [], activities: [record] });
   assert.deepEqual(decodeBackup(serializeBackup([])), { attempts: [], activities: [] });
+});
+
+test("9×9 数独的四档均生成唯一解，已知格与完整答案一致", () => {
+  for (const { clues } of Object.values(mindLevels.sudoku)) {
+    for (let seed = 1; seed <= 8; seed++) {
+      const { givens, answer } = sudoku(random(seed), clues, 9);
+      assert.equal(givens.length, 81);
+      assert.equal(givens.filter(Boolean).length, clues);
+      assert.ok(givens.every((value, index) => !value || value === answer[index]));
+      assert.equal(sudokuSolutions(givens), 1);
+      assert.equal(sudokuSolutions(answer), 1);
+    }
+  }
+});
+
+test("闪电心算九档均有十屏和唯一正确总和", () => {
+  for (let level = 1; level <= 9; level++) {
+    const { numbers, answer, options } = flashLevelQuestion(`level${level}`, random(level));
+    assert.equal(numbers.length, 10);
+    assert.ok(numbers.every(frame => frame.length === (level >= 7 ? 2 : 1)));
+    assert.ok(numbers.flat().every(value => String(Math.abs(value)).length === (level - 1) % 3 + 1));
+    assert.equal(numbers.flat().some(value => value < 0), level >= 4 && level <= 6);
+    assert.equal(answer, numbers.flat().reduce((sum, value) => sum + value, 0));
+    assert.equal(new Set(options).size, 4);
+    assert.ok(options.includes(answer));
+  }
+});
+
+test("大图分解有三个可旋转匹配的候选和唯一局外图形，多组匹配有八组且没有歧义", () => {
+  function rotationKey(shape) {
+    const variants = [shape.join("")];
+    for (let count = 0; count < 3; count++) {
+      shape = rotateClockwise(shape);
+      variants.push(shape.join(""));
+    }
+    return variants.sort()[0];
+  }
+  function quadrant(shape, row, col) {
+    return [0, 1, 2].flatMap(index => shape.slice((row + index) * 6 + col, (row + index) * 6 + col + 3));
+  }
+  for (let seed = 1; seed <= 24; seed++) {
+    const q = rotationLevelQuestion("level3", random(seed));
+    const quadrants = [quadrant(q.shape, 0, 0), quadrant(q.shape, 0, 3),
+      quadrant(q.shape, 3, 0), quadrant(q.shape, 3, 3)].map(rotationKey);
+    assert.equal(new Set(quadrants).size, 4);
+    assert.equal(q.options.length, 4);
+    assert.equal(new Set(q.options.map(rotationKey)).size, 4);
+    assert.deepEqual(q.options.filter(option => !quadrants.includes(rotationKey(option))), [q.answer]);
+
+    const { cards } = rotationLevelQuestion("level4", random(seed));
+    assert.equal(cards.length, 16);
+    assert.equal(new Set(cards.map(card => card.shape.join(""))).size, 16);
+    assert.equal(new Set(cards.map(card => card.pair)).size, 8);
+    for (const card of cards) {
+      const matching = cards.filter(other => other !== card && rotationKey(other.shape) === rotationKey(card.shape));
+      assert.equal(matching.length, 1);
+      assert.equal(matching[0].pair, card.pair);
+    }
+  }
+});
+
+test("斯特鲁普九宫格只有一个目标，配对色各出现两次，新关卡成绩可备份", () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const grid = stroopLevelQuestion("level7", random(seed));
+    assert.equal(grid.cells.filter(cell => cell.ink === grid.cells[grid.answer].ink).length, 1);
+    for (const mode of ["level8", "level9"]) {
+      const { cells } = stroopLevelQuestion(mode, random(seed));
+      for (const { ink } of cells) assert.equal(cells.filter(cell => cell.ink === ink).length, 2);
+    }
+  }
+  const record = { id: "new-memory", game: "memory", mode: "level7", score: 36, total: 36, elapsed: 9000, at: 10000, passed: true };
+  assert.deepEqual(decodeBackup(serializeBackup([], [record])).activities, [record]);
+});
+
+test("区分镜像和旋转，连续旋转的总角度与题目一致", () => {
+  const seen = new Set();
+  for (let seed = 1; seed <= 48; seed++) {
+    const mirror = rotationLevelQuestion("level5", random(seed));
+    const normal = compareRotation(mirror.shape, mirror.target);
+    const reflected = compareRotation(mirror.shape, mirror.target, true);
+    seen.add(mirror.answer);
+    assert.equal(normal.differences.length === 0 ? 0 : reflected.differences.length === 0 ? 1 : 2, mirror.answer);
+    const q = rotationLevelQuestion("level6", random(seed));
+    let shape = q.shape;
+    for (const turn of q.turns) {
+      for (let quarter = 0; quarter < (turn / 90 + 4) % 4; quarter++) shape = rotateClockwise(shape);
+    }
+    assert.deepEqual(q.answer, shape);
+    assert.ok(q.options.includes(q.answer));
+    assert.equal(q.options.filter(option => option.join() === shape.join()).length, 1);
+  }
+  assert.equal(seen.size, 3);
+});
+
+test("旋转拼图目标可用三块拼满，每块旋转四次回到原状", () => {
+  for (let seed = 1; seed <= 24; seed++) {
+    const puzzle = rotationLevelQuestion("level7", random(seed));
+    const occupied = new Set();
+    for (const { shape, solution, origin } of puzzle.pieces) {
+      const sorted = points => points.map(point => point.join()).sort();
+      let variant = shape;
+      const turns = [];
+      for (let turn = 0; turn < 4; turn++) {
+        turns.push(sorted(variant).join(";"));
+        variant = turnPiece(variant);
+      }
+      assert.deepEqual(sorted(variant), sorted(shape));
+      assert.ok(turns.includes(sorted(solution).join(";")));
+      const cells = piecePlacement(solution, origin, puzzle.area, occupied);
+      assert.ok(cells?.length);
+      for (const cell of cells) occupied.add(cell);
+    }
+    assert.equal(occupied.size, puzzle.area.filter(Boolean).length);
+    assert.equal(piecePlacement([[0, 0], [0, 1]], 3, puzzle.area, new Set()), null);
+  }
+});
+
+test("立方体的六面法向唯一，相邻或相对选项仅有一个正确", () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const q = rotationLevelQuestion("level8", random(seed));
+    const normals = foldCubeNet(q.tiles);
+    assert.equal(new Set([...normals.values()].map(String)).size, 6);
+    const dot = (a, b) => normals.get(a).reduce((sum, vector, i) => sum + vector * normals.get(b)[i], 0);
+    const correct = q.options.flatMap((option, index) => {
+      if (q.face) return dot(option, q.face) === -1 ? [index] : [];
+      const [first, second] = option.split(" 与 ");
+      return dot(first, second) === 0 ? [index] : [];
+    });
+    assert.deepEqual(correct, [q.answer]);
+  }
+});
+
+test("分解解析标出无法重合的差格，限时混合历史可备份", () => {
+  const decomposition = rotationLevelQuestion("level3", random(1));
+  const picked = decomposition.options.find(option => option !== decomposition.answer);
+  const [fit, odd] = decompositionReplay(decomposition, picked);
+  assert.equal(fit.differences.length, 0);
+  assert.ok(odd.differences.length > 0);
+  const rotationReview = mixRotationModes(random(5)).map((mode, index) => ({
+    mode, outcome: index < 3 ? "right" : "skipped", elapsed: index < 3 ? 450 : 0,
+  }));
+  const record = { id: "mixed-rotation", game: "rotate", mode: "level9", score: 3, total: 8,
+    elapsed: 4000, at: 9000, passed: false, rotationReview };
+  assert.equal(validActivity(record), true);
+  assert.deepEqual(decodeBackup(serializeBackup([], [record])).activities, [record]);
+  assert.equal(validActivity({ ...record, score: 5 }), false);
 });

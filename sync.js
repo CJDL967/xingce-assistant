@@ -3,6 +3,7 @@ import { acknowledgeActivities, pendingActivities, readActivities, storeActiviti
 import { acknowledgeAttempts, mergeCloudAttempts, pendingAttempts, readAttempts, validAttempt } from "./learning.js";
 import { acceptCloudPreference, localSyncPreferences } from "./sync-preferences.js";
 import { bindSyncAccount, deletedAttempts, saveSyncState, syncState } from "./sync-state.js";
+import { acceptCloudDraft, draftSyncChanges } from "./draft-sync.js";
 
 const pageSize = 100;
 const usageRefreshInterval = 300000;
@@ -19,7 +20,7 @@ function authSession(value) {
   return value;
 }
 
-export function createCloudSync(project, onStatus, onMerge) {
+export function createCloudSync(project, onStatus, onMerge, onDrafts) {
   const origin = new URL(project.url).origin;
   const redirect = new URL("./", import.meta.url);
   const storageKey = `xingce:cloud-session:${redirect.pathname}:${origin}`;
@@ -354,8 +355,10 @@ export function createCloudSync(project, onStatus, onMerge) {
       const known = new Set(saved?.known);
       const history = await historyChanges(saved?.recordFormat !== 6);
       const count = history.filter(row => !known.has(recordKey(row))).length +
-        preferenceChanges(new Map(saved?.preferences)).length;
+        preferenceChanges(new Map(saved?.preferences)).length +
+        (await draftSyncChanges(new Map(saved?.draftsSent), saved?.drafts ?? {})).length;
       if (ticket === offlineScan && active(expected) && !navigator.onLine) {
+        onDrafts(saved?.drafts ?? {});
         pendingCount = count;
         report();
       }
@@ -377,18 +380,41 @@ export function createCloudSync(project, onStatus, onMerge) {
     let bootstrap = checkpoint?.recordFormat !== 6;
     const known = new Set(checkpoint?.known);
     const preferences = new Map(checkpoint?.preferences);
+    const draftsSent = new Map(checkpoint?.draftsSent);
+    const drafts = checkpoint?.drafts ?? {};
     const saveProgress = () => saveSyncState(accountKey, {
       recordFormat: bootstrap ? 5 : 6, cursor, ...(bootstrap ? { known: [...known] } : {}), preferences: [...preferences],
+      draftProtocol: 1, draftsSent: [...draftsSent], drafts,
     });
+    async function readFeed(after, onlyDrafts = false) {
+      const filter = onlyDrafts ? "&kind=eq.preference&id=like.draft.*" : "";
+      const rows = await request(`/rest/v1/xingce_sync_records?select=kind,id,body,revision&revision=gt.${after}${filter}&order=revision.asc&limit=${pageSize}`, undefined, token);
+      if (!Array.isArray(rows)) throw new Error("Invalid sync feed");
+      return rows;
+    }
     let merged = false;
 
     try {
+      // Old clients may already have advanced past draft rows they could not read.
+      if (cursor && checkpoint?.draftProtocol !== 1) {
+        let draftCursor = 0, rows;
+        do {
+          rows = await readFeed(draftCursor, true);
+          if (!active(expected)) return;
+          for (const row of rows) {
+            if (typeof row.id !== "string" || !Number.isSafeInteger(row.revision) || row.revision <= draftCursor) {
+              throw new Error("Invalid draft sync row");
+            }
+            draftCursor = row.revision;
+            if (row.id.startsWith("draft.")) acceptCloudDraft(row, drafts);
+          }
+        } while (rows.length === pageSize);
+      }
       // Pull first so existing cloud history is merged before uploading this device's history.
       let count;
       do {
-        const rows = await request(`/rest/v1/xingce_sync_records?select=kind,id,body,revision&revision=gt.${cursor}&order=revision.asc&limit=${pageSize}`, undefined, token);
+        const rows = await readFeed(cursor);
         if (!active(expected)) return;
-        if (!Array.isArray(rows)) throw new Error("Invalid sync feed");
         const attempts = [], activities = [], removed = [];
         for (const row of rows) {
           if (typeof row.id !== "string" || !Number.isSafeInteger(row.revision) || row.revision <= cursor) throw new Error("Invalid sync row");
@@ -397,6 +423,10 @@ export function createCloudSync(project, onStatus, onMerge) {
           else if (row.kind === "attempt" && row.body?.id === row.id && validAttempt(row.body)) attempts.push(row.body);
           else if (row.kind === "activity" && row.body?.id === row.id && validActivity(row.body)) activities.push(row.body);
           else if (row.kind === "preference") {
+            if (row.id.startsWith("draft.")) {
+              acceptCloudDraft(row, drafts);
+              continue;
+            }
             const accept = row.id.startsWith("preset.") ? acceptCloudPreset : acceptCloudPreference;
             if (accept(row.id, row.body, preferences.get(row.id))) {
               preferences.set(row.id, JSON.stringify(row.body));
@@ -421,17 +451,19 @@ export function createCloudSync(project, onStatus, onMerge) {
       const history = await historyChanges(bootstrap);
       if (!active(expected)) return;
       await acknowledgeHistoryRows(history.filter(row => known.has(recordKey(row))));
-      const changes = [...history.filter(row => !known.has(recordKey(row))), ...preferenceChanges(preferences)];
+      const changes = [...history.filter(row => !known.has(recordKey(row))), ...preferenceChanges(preferences),
+        ...await draftSyncChanges(draftsSent, drafts)];
       pendingCount = changes.length;
       report();
       for (let index = 0; index < changes.length; index += pageSize) {
         if (!active(expected)) return;
         const batch = changes.slice(index, index + pageSize);
-        await request("/rest/v1/rpc/xingce_sync_push", { changes: batch }, token);
+        await request("/rest/v1/rpc/xingce_sync_push", { changes: batch.map(({ signature, ...row }) => row) }, token);
         if (!active(expected)) return;
         await acknowledgeHistoryRows(batch);
         for (const row of batch) {
-          if (row.kind === "preference") preferences.set(row.id, JSON.stringify(row.body));
+          if (row.signature !== undefined) draftsSent.set(row.id, row.signature);
+          else if (row.kind === "preference") preferences.set(row.id, JSON.stringify(row.body));
           else known.add(recordKey(row));
         }
         await saveProgress();
@@ -443,6 +475,7 @@ export function createCloudSync(project, onStatus, onMerge) {
       report("学习记录已同步。");
     } finally {
       refreshDatabaseUsage(token, expected);
+      if (active(expected)) onDrafts(drafts);
       if (merged) await onMerge();
     }
   }
@@ -517,6 +550,7 @@ export function createCloudSync(project, onStatus, onMerge) {
   window.addEventListener("pageshow", () => schedule());
   window.addEventListener("xingce:local-write", () => schedule(300));
   window.addEventListener("xingce:preferences-changed", () => schedule(300));
+  window.addEventListener("xingce:draft-changed", () => schedule(700));
   document.addEventListener("visibilitychange", () => schedule());
   window.addEventListener("storage", event => {
     if (event.key !== storageKey) return;
