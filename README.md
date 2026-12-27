@@ -105,6 +105,18 @@ node scripts/browser-smoke.mjs --sync-only
 
 ## GitHub Pages 部署
 
+本仓库已配置 Pages 从 `main` 的根目录发布。使用现有的 Git、Node.js 20+ 和已登录的 GitHub CLI，进入项目目录后运行以下命令。
+
+~~~sh
+npm run deploy
+~~~
+
+发布前，请先检查工作区，并暂存或提交本次要上线的改动。脚本会在检测到未暂存、未跟踪或冲突的文件时停止，避免把其他文件一起推上去。已有修改但版本号与远端相同时，脚本会把 `index.html` 和 `sw.js` 的版本同步加一。已手动设为更高版本时会沿用该版本。它会运行语法检查和单元测试，提交暂存内容，再普通推送到 Pages 分支。等 GitHub 构建完成且正式站的页面、Service Worker 和主要资源通过核对后，脚本会打印上线地址。
+
+只想检查发布条件和跑测试时，运行 `npm run deploy -- --dry-run`。如果推送已成功但等待上线超时，可以重新运行 `npm run deploy` 继续核对。部署沿用原站点地址，历史记录和设置继续存放在原来的本地存储中。
+
+### 首次配置或手动发布
+
 1. 在 GitHub 创建仓库，将本目录文件推送到 main。保留根目录内的 index.html 和 .nojekyll。项目已初始化本地 Git，远程仓库由部署者指定。
 2. 在仓库选择 **Settings → Pages → Build and deployment**，将发布来源设为 **Deploy from a branch**，选择 **main** 与 **/(root)**，保存。
 3. 发布后打开 https://你的用户名.github.io/仓库名/，等到「离线可用」再测试断网重开。更新应用资源时，同步修改 sw.js 的版本和 index.html 中的 app-version。联网打开或从后台回到前台时会自动检查，也可以在「设置 → 版本与更新」查看当前版本和手动检查。新版完整缓存后，可点「刷新到新版」或返回首页自动更新。更新时保留历史记录和偏好。
