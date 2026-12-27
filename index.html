@@ -6,15 +6,15 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' https://psaisfxbzxjywynrovbc.supabase.co; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="description" content="离线行测训练，练习百化分、分化百、四则速算和资料分析。">
-  <meta name="app-version" content="v55">
-  <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#141823" media="(prefers-color-scheme: dark)">
+  <meta name="app-version" content="v63">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="行测助手">
   <title>行测助手</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" href="./assets/icon-32.png" sizes="32x32" type="image/png">
-  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="icon" href="./assets/icon-32.png?v=63" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png?v=63" sizes="180x180">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
@@ -23,10 +23,11 @@
   <div class="layout" id="layout">
     <aside class="sidebar" aria-label="应用">
       <a class="brand" href="#home" aria-label="行测助手 · 训练">
-        <img src="./assets/icon-192.png" width="42" height="42" alt="">
+        <img src="./assets/icon-192.png?v=63" width="42" height="42" alt="">
         <span>行测助手</span>
       </a>
       <nav class="nav glass" aria-label="主导航">
+        <span class="nav-selection" aria-hidden="true"></span>
         <a href="#home"><span class="icon i-grid" aria-hidden="true"></span>训练</a>
         <a href="#mistakes"><span class="icon i-book" aria-hidden="true"></span>错题本</a>
         <a href="#stats"><span class="icon i-chart" aria-hidden="true"></span>学习统计</a>

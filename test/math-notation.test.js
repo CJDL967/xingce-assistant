@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatFormula, formatMathText } from "../math-notation.js";
+import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "../math-notation.js";
 
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const escape = text => text.replace(/[&<>"]/g, character => entities[character]);
+
+test("答案显示最多三位小数，去掉末尾零并保留大数精度", () => {
+  assert.equal(displayDecimal("0.37949698"), "0.379");
+  assert.equal(displayDecimal("0.40297102"), "0.403");
+  assert.equal(displayDecimal("-0.0004"), "0");
+  assert.equal(displayDecimal("-0.0005"), "−0.001");
+  assert.equal(displayDecimal("9999999999999999.9995"), "10000000000000000");
+  assert.equal(displayAnswer({ input: "numeric", answer: "100.000" }), "100");
+  assert.equal(displayAnswer({ answer: "1/3" }), "1/3");
+});
 
 test("除法的分母保留整体，乘法和比大小标记仍在分数外", () => {
   const formatted = formatMathText("193/1.179 × 17.9%　□　198 ÷（1 + 17%）", escape);

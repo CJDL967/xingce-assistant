@@ -7,6 +7,20 @@ const operand = String.raw`${atom}(?:[%％]|${exponent})?`;
 const infix = String.raw`\s*[/÷×*+＋−－=＝≈□-]\s*`;
 const inlineFormula = new RegExp(String.raw`(?<![\w/])(?:${operand}(?:${infix}${operand})+|${atom}${exponent})(?![\w/])`, "gu");
 
+export function displayDecimal(value) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!match) return value;
+  const [, sign, whole, fraction = ""] = match;
+  const digits = fraction.padEnd(4, "0");
+  const rounded = BigInt(whole + digits.slice(0, 3)) + (digits[3] >= "5" ? 1n : 0n);
+  const tail = String(rounded % 1000n).padStart(3, "0").replace(/0+$/, "");
+  return `${rounded > 0n && sign ? "−" : ""}${rounded / 1000n}${tail ? `.${tail}` : ""}`;
+}
+
+export function displayAnswer(question) {
+  return question.input === "numeric" ? displayDecimal(question.answer) : question.answer;
+}
+
 export const mathOperator = value => `<mo>${value}</mo>`;
 const mathRow = content => `<mrow>${content}</mrow>`;
 const mathNumber = number => `<mn>${number}</mn>`;

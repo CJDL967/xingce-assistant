@@ -218,7 +218,8 @@ try {
   assert.equal(manifestData.start_url, "./");
   const themeTokens = () => js(`(() => {
     const style = getComputedStyle(document.documentElement);
-    return Object.fromEntries(["bg", "surface", "muted-surface", "ink", "muted", "accent", "on-accent", "active"]
+    return Object.fromEntries(["bg", "surface", "muted-surface", "ink", "muted", "accent", "on-accent", "active",
+      "hero-start", "hero-end", "hero-ink", "hero-muted"]
       .map(role => [role, style.getPropertyValue("--" + role).trim()]));
   })()`);
   const luminance = hex => {
@@ -236,13 +237,21 @@ try {
     const theme = await js(`document.querySelector('meta[media="(prefers-color-scheme: ${scheme})"]').content`);
     assert.equal(tokens.bg, theme);
     if (scheme === "light") assert.equal(manifestData.background_color, theme);
-    for (const [text, background] of [["ink", "bg"], ["ink", "surface"], ["muted", "muted-surface"], ["accent", "active"], ["on-accent", "accent"]]) {
+    const themePairs = [["ink", "bg"], ["ink", "surface"], ["muted", "muted-surface"], ["accent", "active"], ["on-accent", "accent"]];
+    const heroPairs = ["hero-ink", "hero-muted", "accent"].flatMap(text =>
+      ["hero-start", "hero-end"].map(background => [text, background]));
+    for (const [text, background] of [...themePairs, ...heroPairs]) {
       const pair = [luminance(tokens[text]), luminance(tokens[background])];
       assert.ok((Math.max(...pair) + .05) / (Math.min(...pair) + .05) >= 4.5, `${scheme}: ${text} / ${background}`);
     }
   }
-  const iconSpecs = [...manifestData.icons, { src: "./assets/apple-touch-icon.png", sizes: "180x180" },
-    { src: "./assets/icon-32.png", sizes: "32x32" }];
+  const documentIcons = await js(`[...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')]
+    .map(link => ({ src: link.getAttribute("href"), sizes: link.sizes.value }))`);
+  assert.deepEqual(documentIcons.map(icon => icon.sizes).sort(), ["180x180", "32x32"]);
+  const iconSpecs = [...manifestData.icons, ...documentIcons];
+  const brandIcon = await js('document.querySelector(".brand img").getAttribute("src")');
+  assert.equal(brandIcon, manifestData.icons.find(icon => icon.sizes === "192x192").src);
+  await until(() => js('document.querySelector(".brand img").naturalWidth === 192'), "侧栏图标加载");
   const decodedSizes = await js(`Promise.all(${JSON.stringify(iconSpecs.map(item => item.src))}.map(async path => {
     const cached = await caches.match(new URL(path, location.href).href);
     if (!cached) return null;
@@ -252,20 +261,21 @@ try {
     return size;
   }))`);
   assert.deepEqual(decodedSizes, iconSpecs.map(item => item.sizes));
-  assert.equal(await js(`(async () => {
-    const cached = await caches.match(new URL("./assets/hero-indigo.jpg", location.href).href);
-    if (!cached) return false;
-    const bitmap = await createImageBitmap(await cached.blob());
-    const valid = bitmap.width > bitmap.height && bitmap.height >= 480;
-    bitmap.close();
-    return valid;
-  })()`), true, "新版首页插画已缓存且可解码");
+  assert.match(await js('getComputedStyle(document.querySelector(".hero-art"), "::before").backgroundImage'), /linear-gradient/);
   if (process.env.XINGCE_SCREENSHOT) {
     await wait(200);
     const snap = await call("Page.captureScreenshot", { format: "png" });
     await writeFile(process.env.XINGCE_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
   assert.equal(await js('getComputedStyle(document.querySelector(".home-grid")).gridTemplateColumns.split(" ").length'), 2);
+  const homeColumnsAligned = async () => {
+    const overview = await box(".home-overview");
+    const top = await box(".hero");
+    const last = await box(".home-modules > :last-child");
+    assert.ok(Math.abs(top.y - overview.y) < 1, "双列首页顶边对齐");
+    assert.ok(Math.abs(last.y + last.height - overview.y - overview.height) < 1, "双列首页底边对齐");
+  };
+  await homeColumnsAligned();
   assert.match(await contents(".home-overview .activity-empty"), /暂无答题记录/);
   assert.equal(await js('Boolean(document.querySelector(".home-overview .activity"))'), false);
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
@@ -281,6 +291,7 @@ try {
       { name, value: name === "prefers-contrast" ? "more" : "reduce" }] });
     assert.deepEqual(await glassStyles(".nav"), ["none", "none"], name);
     assert.deepEqual(await glassStyles("#analysis-drawer"), ["none", "none"], name);
+    assert.equal(await js('getComputedStyle(document.querySelector(".hero-art")).display'), "none", name);
   }
   await call("Emulation.setEmulatedMedia", { features: [
     { name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-transparency", value: "no-preference" },
@@ -329,13 +340,97 @@ try {
   await call("Emulation.setDeviceMetricsOverride", desktop);
   console.log("通过 · 桌面双栏，小屏首屏六个入口可点，首页、统计和设置放大文字无横向溢出");
 
+  const navAligned = () => js(`(() => {
+    const tab = document.querySelector('.nav [aria-current="page"]').getBoundingClientRect();
+    const pill = document.querySelector(".nav-selection").getBoundingClientRect();
+    return ["x", "y", "width", "height"].every(key => Math.abs(tab[key] - pill[key]) < 1);
+  })()`);
+  for (const [screen, axis] of [[desktop, "y"], [smallPhone, "x"]]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    await until(navAligned, "导航胶囊跟随当前布局");
+    const from = await box(".nav-selection");
+    await click('.nav [href="#stats"]');
+    await exist('.nav [href="#stats"][aria-current="page"]');
+    assert.equal(await js('document.querySelector(".nav").dataset.selection'), "slide");
+    assert.equal(await js('document.querySelector(".nav-selection").getAnimations().some(animation => animation.transitionProperty === "transform")'), true);
+    await until(navAligned, "滑动后对齐统计入口");
+    assert.ok((await box(".nav-selection"))[axis] > from[axis]);
+    await click('.nav [href="#home"]');
+    await exist('.nav [href="#home"][aria-current="page"]');
+    await until(navAligned, "滑回训练入口");
+  }
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const touchNav = async (type, hash, offsetY = 0) => {
+    const touchPoints = [];
+    if (hash) {
+      const { x, y, width, height } = await box(`.nav [href="#${hash}"]`);
+      touchPoints.push({ x: x + width / 2, y: y + height / 2 + offsetY });
+    }
+    await call("Input.dispatchTouchEvent", { type, touchPoints });
+  };
+  await touchNav("touchStart", "home");
+  await touchNav("touchMove", "stats");
+  await exist(".nav[data-dragging]");
+  assert.equal(await js("location.hash"), "#home");
+  assert.ok(Math.abs((await box(".nav-selection")).x - (await box('.nav [href="#stats"]')).x) < 1);
+  await touchNav("touchMove", "settings");
+  await touchNav("touchEnd");
+  await exist('.nav [href="#settings"][aria-current="page"]');
+  await until(navAligned, "从训练拖到设置");
+  await touchNav("touchStart", "settings");
+  await touchNav("touchMove", "home");
+  await touchNav("touchCancel");
+  await until(navAligned, "取消拖动后复位");
+  assert.equal(await js("location.hash"), "#settings");
+  await touchNav("touchStart", "settings");
+  await touchNav("touchMove", "home");
+  await touchNav("touchEnd");
+  await exist('.nav [href="#home"][aria-current="page"]');
+  await until(navAligned, "从设置拖回训练");
+  await touchNav("touchStart", "stats");
+  await touchNav("touchMove", "stats", -36);
+  await touchNav("touchEnd");
+  assert.equal(await js("location.hash"), "#home");
+  await tap('.nav [href="#mistakes"]');
+  await exist('.nav [href="#mistakes"][aria-current="page"]');
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  console.log("通过 · 手机底栏横向拖动可跨栏切换、取消复位、纵向移动不切页，仍可触屏点按");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await click('.nav [href="#settings"]');
+  await exist('.nav [href="#settings"][aria-current="page"]');
+  assert.equal(await js('document.querySelector(".nav-selection").getAnimations().length'), 0);
+  assert.equal(await navAligned(), true);
+  await click('.nav [href="#home"]');
+  await exist('.nav [href="#home"][aria-current="page"]');
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await call("Emulation.setDeviceMetricsOverride", desktop);
+  console.log("通过 · 侧栏竖向滑动、手机底栏横向滑动、减少动态效果时直接切换");
+
   if (cloud) {
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await checkCloudSync({ js, call, click, contents, exist, until, url, fixture: cloud });
     assert.equal(expectedAuthErrors.size, 0);
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--experience-only")) {
+    await page("stats");
+    await exist(".skill-card");
+    assert.equal(await js('document.querySelectorAll(".skill-card").length'), 7);
+    const emptySkill = '.skill-card[data-skill="share"]';
+    assert.match(await contents(emptySkill), /比重和平均量[\s\S]*暂无作答[\s\S]*测新题/);
+    assert.equal(await js(`Boolean(document.querySelector('${emptySkill} .skill-metrics'))`), false);
+    for (const [screen, count] of [[smallPhone, 1], [tabletPortrait, 2], [desktop, 3]]) {
+      await call("Emulation.setDeviceMetricsOverride", screen);
+      assert.equal(await js('getComputedStyle(document.querySelector(".skill-grid")).gridTemplateColumns.trim().split(" ").length'), count);
+      assert.equal(await js('document.querySelector(".plan-stats").scrollWidth <= document.querySelector(".plan-stats").clientWidth'), true);
+      const title = await box(`${emptySkill} h3`);
+      const action = await box(`${emptySkill} button`);
+      assert.ok(action.height >= 44 && action.width >= 44);
+      assert.ok(action.x >= title.x + title.width, "题型与测新题在同一张卡片的同一行");
+    }
     await call("Emulation.setDeviceMetricsOverride", smallPhone);
+    await js('document.documentElement.style.fontSize = "200%"');
+    assert.equal(await js('document.querySelector(".plan-stats").scrollWidth <= document.querySelector(".plan-stats").clientWidth'), true);
+    await js('document.documentElement.style.removeProperty("font-size")');
     await page("fill");
     await click('[data-m="preset"][data-value="base"]');
     await click('[data-m="start"]');
@@ -384,6 +479,9 @@ try {
     await page("stats");
     await call("Page.reload", { ignoreCache: false });
     await until(async () => /首次作答1 题 · 0%[\s\S]*原题复练1 题 · 100%/.test(await contents(".practice-comparison") ?? ""), "新题与复练分开统计");
+    const populatedSkill = '.skill-card[data-skill="multiply"]';
+    assert.match(await contents(populatedSkill), /新题正确率0%[\s\S]*新题平均用时5.0 秒[\s\S]*复练正确率100%/);
+    assert.equal(await js(`document.querySelector('${populatedSkill}').scrollWidth <= document.querySelector('${populatedSkill}').clientWidth`), true);
     await click('[data-action="start-skill"][data-value="multiply"]');
     await click('dialog [data-m="confirm-new"]');
     await position("1 / 5");
@@ -418,7 +516,7 @@ try {
     await exist(".one-table-guided");
     assert.equal(await js('document.querySelector(".numeric-answer").value'), "1");
     assert.deepEqual(errors, []);
-    console.log("通过 · 新标签页恢复本机草稿和系统键盘，首页续做一表通随机题，误差反馈停留，新题检测，答题卡和倒计时");
+    console.log("通过 · 计算题型卡片适配手机、平板和桌面，新题检测、键盘、本机续练和答题卡正常");
   } else if (process.argv.includes("--memory-only")) {
     await call("Emulation.setDeviceMetricsOverride", smallPhone);
     const startReview = '[data-action="start-memory"]';
@@ -941,13 +1039,13 @@ try {
   await pressKey("Enter", "Enter", 13);
   assert.equal(await js("document.activeElement.dataset.tableSource"), "3");
   await pressKey("Enter", "Enter", 13);
-  assert.match(await contents(".one-table"), /90\.91[\s\S]*166\.67[\s\S]*16\.47[\s\S]*32\.00/);
+  assert.match(await contents(".one-table"), /90\.909[\s\S]*166\.667[\s\S]*16\.471[\s\S]*32/);
   assert.equal(await js('document.querySelectorAll(".one-table math").length'), 13);
   assert.equal(await js('document.querySelector(".one-table-data").scrollWidth <= document.querySelector(".one-table-data").clientWidth'), true);
   await click('[data-m="table-mode"][data-value="random"]');
   assert.match(await contents(".table-score"), /1\/2/);
   await click('[data-m="table-mode"][data-value="custom"]');
-  assert.match(await contents(".one-table"), /90\.91/);
+  assert.equal(await contents("[data-table-result]"), "90.909");
   await js(`(() => {
     const input = document.querySelector('[data-table-source="0"]');
     input.value = "110";
@@ -955,10 +1053,24 @@ try {
   })()`);
   assert.equal(await contents("[data-table-result]"), "—");
   await click('[data-m="table-submit"]');
-  assert.equal(await contents("[data-table-result]"), "100.00");
+  assert.equal(await contents("[data-table-result]"), "100");
   await click('[data-m="table-reset"]');
   await click('[data-m="table-submit"]');
   assert.match(await contents(".form-error"), /四项/);
+  await click('[data-m="table-mode"][data-value="random"]');
+  await click('[data-m="table-reset"]');
+  assert.equal(await contents('.one-table-guided [data-m="table-submit"]'), "提交并看全表");
+  const [currentA, , growthA] = await js('[...document.querySelectorAll(".fields strong")].map(el => parseFloat(el.textContent))');
+  await change(".numeric-answer", (currentA / (1 + growthA / 100)).toFixed(3));
+  await click('.one-table-guided [data-m="table-submit"]');
+  await exist(".table-score");
+  assert.match(await contents(".table-score"), /1\/1/);
+  assert.equal(await js('document.activeElement.classList.contains("one-table-data")'), true);
+  assert.equal(await js('document.querySelectorAll(".one-table-standard .one-table-range").length'), 13);
+  assert.equal(await js('[...document.querySelectorAll(".one-table tbody tr")].filter(row => row.lastElementChild.textContent === "未作答").length'), 12);
+  assert.equal(await js(`[...document.querySelectorAll(".one-table-standard")].every(cell =>
+    cell.textContent.match(/\\.\\d+/g)?.every(fraction => fraction.length <= 4) ?? true)`), true);
+  assert.equal((await js(`(${readTableAttempts})()`)).length, 3);
   console.log("通过 · 一表通算断网刷新恢复随机数据和输入，保存失败后重试，重复提交去重，自定义刷新恢复");
   await call("Emulation.setDeviceMetricsOverride", desktop);
   await page("fill");
@@ -1001,6 +1113,8 @@ try {
     await click('[data-m="numeric-submit"]');
     assert.match(await contents(".feedback"), /答错了/);
     assert.match(await contents(".answer-comparison"), /你的答案-999[\s\S]*标准答案[\s\S]*可接受范围[\s\S]*至/);
+    assert.match(await contents(".answer-comparison .answer-range dd"), /^−?\d+(?:\.\d{1,3})? 至 −?\d+(?:\.\d{1,3})?$/);
+    assert.match(await contents(".answer-comparison > div:nth-child(2) dd"), /^−?\d+(?:\.\d{1,3})?$/);
     assert.equal(await fitsViewport(".keypad-submit"), true);
     await click('[data-m="next"]');
   }
@@ -1084,15 +1198,15 @@ try {
   await click('[data-action="export"]');
   const backup = await until(async () => (await readdir(temp)).find(name => name.endsWith(".json") && name.startsWith("xingce")), "下载学习备份");
   const raw = await readFile(join(temp, basename(backup)), "utf8");
-  assert.equal(JSON.parse(raw).attempts.length, 22);
+  const original = JSON.parse(raw);
+  assert.equal(original.attempts.length, 23);
   async function importFixture(payload) {
     await js(`(() => {const transfer = new DataTransfer(); transfer.items.add(new File([${JSON.stringify(payload)}], "test.json"));
       const input = document.querySelector("#import-file"); input.files = transfer.files; input.dispatchEvent(new Event("change", {bubbles:true}));})()`);
   }
   await importFixture(raw);
-  await until(async () => (await contents("#backup-result"))?.includes("新增 0 条，跳过 22 条"), "重复备份导入");
+  await until(async () => (await contents("#backup-result"))?.includes(`新增 0 条，跳过 ${original.attempts.length} 条`), "重复备份导入");
 
-  const original = JSON.parse(raw);
   const calcSample = original.attempts.find(entry => entry.run?.mode === "calc");
   const practicalSample = original.attempts.find(entry => entry.run?.mode === "practical");
   const fixtureTime = Date.now() - 100000;
@@ -1157,7 +1271,7 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "中等宽度首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f6f4ef");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#f5f5f7");
   assert.equal(await js('getComputedStyle(document.querySelector(".sidebar")).position'), "sticky");
   assert.equal(await js('getComputedStyle(document.querySelector(".nav")).display'), "flex");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
@@ -1174,8 +1288,15 @@ try {
     const snap = await call("Page.captureScreenshot", { format: "png" });
     await writeFile(process.env.XINGCE_LIGHT_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
-  for (const size of [tabletPortrait, smallPhone]) {
+  for (const size of [desktop, tabletPortrait, smallPhone]) {
     await call("Emulation.setDeviceMetricsOverride", size);
+    if (size === smallPhone) {
+      const overview = await box(".home-overview");
+      const last = await box(".home-modules > :last-child");
+      assert.ok(overview.y > last.y + last.height, "手机首页纵向排列");
+    } else {
+      await homeColumnsAligned();
+    }
     const positions = await js(`[...document.querySelectorAll(".home-overview .activity-track")]
       .map(bar => bar.getBoundingClientRect().bottom)`);
     assert.equal(positions.length, 7);
@@ -1233,7 +1354,7 @@ try {
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await page("home");
   await until(async () => (await contents("h1")) === "学习工作台", "移动端首页");
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#141823");
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#161618");
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
   await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await call("Page.navigate", { url: url + "index.html#history/practical" });

@@ -6,7 +6,7 @@ import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
 import { createTrainingPlan, planPages } from "./training-plan-ui.js";
 import { dailyRecommendation, skillDrill, splitPracticeAttempts } from "./training-plan.js";
-import { formatFormula, formatMathText } from "./math-notation.js";
+import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
 import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { createCloudSync } from "./sync.js";
@@ -38,6 +38,12 @@ document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" clas
   </dialog>`);
 const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
+const navigation = layout.querySelector(".nav");
+const navigationLinks = [...navigation.querySelectorAll("a")];
+const mobileNavigation = matchMedia("(max-width: 699px)");
+let navSelectionBox = "";
+let navGesture;
+let suppressNavClick = false;
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
 const readingSizeKey = `xingce:reading-size:${new URL("./", import.meta.url).pathname}`;
 const removedMistakesKey = `xingce:removed-mistakes:${new URL("./", import.meta.url).pathname}`;
@@ -58,6 +64,7 @@ const number = new Intl.NumberFormat("zh-CN");
 const reviewDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const memorySetSize = 20;
 const icon = name => `<span class="icon i-${name}" aria-hidden="true"></span>`;
+const panelSymbol = name => `<span class="panel-symbol">${icon(name)}</span>`;
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
@@ -100,8 +107,7 @@ const trainLink = topic => `#train/${topic}`;
 function answerRangeText(question) {
   const range = acceptedAnswerRange(question);
   if (!range) return "";
-  const display = value => value.replace(/^-/, "−");
-  return range.min === range.max ? display(range.min) : `${display(range.min)} 至 ${display(range.max)}`;
+  return range.min === range.max ? displayDecimal(range.min) : `${displayDecimal(range.min)} 至 ${displayDecimal(range.max)}`;
 }
 
 
@@ -251,7 +257,7 @@ function home() {
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-inner">
         <div>
-          <h2 id="hero-title">${practiced ? `今天已练 <span class="hero-tally">${number.format(practiced)}</span> 题` : "今日练习"}</h2>
+          <h2 id="hero-title">${practiced ? `今天已练 <span class="hero-tally">${number.format(practiced)}</span>&nbsp;题` : "今日练习"}</h2>
           <p class="hero-copy">${finished ? `今日完成 ${finished} 组 · ` : ""}优先练 ${escape(focus[0].name)}</p>
         </div>
         <button class="hero-action primary" type="button" data-plan-action="daily-start" aria-label="开始今日训练">开始训练${icon("arrow")}</button>
@@ -443,7 +449,7 @@ function mistakes() {
       const prompt = formatMathText(attempt.question.prompt, escape);
       const range = answerRangeText(attempt.question);
       const answers = `${attempt.question.input === "numeric" ? "上次作答" : "上次错选"} ${formatMathText(attempt.selected, escape)}
-        <span class="inline-gap">${range ? "标准答案" : "正确答案"} ${formatMathText(attempt.question.answer, escape)}</span>
+        <span class="inline-gap">${range ? "标准答案" : "正确答案"} ${formatMathText(displayAnswer(attempt.question), escape)}</span>
         ${range ? `<span class="mistake-answer-range">可接受范围 ${range}</span>` : ""}`;
       return managingMistakes ? `<li class="surface mistake-selectable"><label>
         <input type="checkbox" data-mistake-select value="${escape(attempt.id)}"
@@ -491,11 +497,11 @@ function stats() {
     <dl class="surface config-panel summary-list practice-comparison" aria-label="新题和原题复练对比">${progress}</dl>
     <div class="stats-grid">
     <section class="surface stats-panel" aria-labelledby="activity-title">
-      <h2 id="activity-title" class="panel-title">${icon("calendar")}近七天答题量</h2>
+      <h2 id="activity-title" class="panel-title">${panelSymbol("calendar")}近七天答题量</h2>
       ${activityChart(attempts)}
     </section>
     <section class="surface stats-panel" aria-labelledby="topic-stats-title">
-      <h2 id="topic-stats-title" class="panel-title">${icon("chart")}专项表现</h2>
+      <h2 id="topic-stats-title" class="panel-title">${panelSymbol("chart")}专项表现</h2>
       <div class="table-wrap"><table class="topic-stats"><thead><tr><th scope="col">专项</th><th scope="col">答题数</th><th scope="col">正确率</th><th scope="col">平均用时</th></tr></thead>
       <tbody>${Object.entries(topics).map(([key, topic]) => {
         const result = summarize(attempts.filter(item => item.question.topic === key));
@@ -541,7 +547,7 @@ function cloudSettings() {
   const { email, busy, passwordMessage, databaseUsage } = state;
   const disabled = busy ? " disabled" : "";
   return `<section class="surface settings-panel cloud-panel" aria-labelledby="cloud-title">
-    <h2 id="cloud-title" class="panel-title">${icon("check")}多端同步</h2>
+    <h2 id="cloud-title" class="panel-title">${panelSymbol("check")}多端同步</h2>
     ${email ? `<p>已登录 ${escape(email)}</p><div class="settings-actions">
       <button class="secondary" type="button" data-action="sync-now"${disabled}>立即同步</button>
       <button class="quiet" type="button" data-action="sync-logout">退出登录</button>
@@ -583,9 +589,8 @@ function settings() {
   const size = layout.dataset.readingSize ?? "standard";
   return `${heading("设置")}
     <div class="settings-grid">
-    ${cloudSettings()}
     <section class="surface settings-panel hand-settings" aria-labelledby="hand-title">
-      <h2 id="hand-title" class="panel-title">${icon("focus")}显示与答题</h2>
+      <h2 id="hand-title" class="panel-title">${panelSymbol("focus")}显示与答题</h2>
       <div class="display-settings">
         <fieldset class="preference-group"><legend>答题布局</legend>
           <div class="segmented" role="group" aria-label="答题布局">
@@ -602,7 +607,7 @@ function settings() {
     </section>
     <section class="surface settings-panel" aria-labelledby="version-title">
       <div class="version-heading">
-        <h2 id="version-title" class="panel-title">${icon("settings")}版本与更新</h2>
+        <h2 id="version-title" class="panel-title">${panelSymbol("settings")}版本与更新</h2>
         <span class="version-chip"><span class="sr-only">当前版本 </span><strong id="app-version">${escape(appVersion)}</strong></span>
       </div>
       <p id="update-status" role="status">${escape(updateMessage)}</p>
@@ -610,8 +615,9 @@ function settings() {
         <button class="secondary" type="button" data-action="check-update"${manualCheckRunning ? " disabled" : ""}>检查更新</button>
       </div>
     </section>
+    ${cloudSettings()}
     <section class="surface settings-panel" aria-labelledby="backup-title">
-      <h2 id="backup-title" class="panel-title">${icon("book")}学习数据</h2>
+      <h2 id="backup-title" class="panel-title">${panelSymbol("book")}学习数据</h2>
       <p>导出备份可迁移到其他设备。导入时会合并记录，跳过重复项。</p>
       <p id="backup-result" role="status" class="backup-result"></p>
       <div class="settings-actions">
@@ -621,7 +627,7 @@ function settings() {
       </div>
     </section>
     <section class="surface settings-panel" aria-labelledby="install-title">
-      <h2 id="install-title" class="panel-title">${icon("grid")}安装与离线使用</h2>
+      <h2 id="install-title" class="panel-title">${panelSymbol("grid")}安装与离线使用</h2>
       <dl class="install-steps"><div><dt>iPhone / iPad</dt><dd>Safari 的共享菜单 → 添加到主屏幕。如显示「作为网页 App 打开」，请开启。</dd></div>
         <div><dt>Mac</dt><dd>Safari 的「文件」菜单 → 添加到程序坞。</dd></div></dl>
       <p class="offline-note">${icon("check")}<span>显示「离线可用」后，可以断网继续训练。</span></p>
@@ -716,6 +722,84 @@ function start({ page, key }) {
   session = { key, question, missed, index: 1, focus: true, active: 0, started: document.hidden ? null : performance.now() };
 }
 
+function positionNavSelection(slide = false, selected = navigation.querySelector('[aria-current="page"]')) {
+  const navBounds = navigation.getBoundingClientRect();
+  if (!selected || !navBounds.width || !navBounds.height) {
+    navigation.removeAttribute("data-selection");
+    navSelectionBox = "";
+    return;
+  }
+  const tab = selected.getBoundingClientRect();
+  const x = tab.left - navBounds.left - navigation.clientLeft;
+  const y = tab.top - navBounds.top - navigation.clientTop;
+  const box = [x, y, tab.width, tab.height].map(value => `${value}px`);
+  const nextBox = box.join(" ");
+  if (nextBox === navSelectionBox && !slide) return;
+  navigation.dataset.selection = slide && navSelectionBox ? "slide" : "still";
+  for (const [index, property] of ["x", "y", "width", "height"].entries()) {
+    navigation.style.setProperty(`--nav-selection-${property}`, box[index]);
+  }
+  navSelectionBox = nextBox;
+}
+
+navigation.addEventListener("pointerdown", event => {
+  if (!event.isPrimary) return;
+  suppressNavClick = false;
+  if (!mobileNavigation.matches || event.pointerType !== "touch" ||
+      !navigation.hasAttribute("data-selection")) return;
+  navGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+});
+
+navigation.addEventListener("pointermove", event => {
+  if (event.pointerId !== navGesture?.pointer) return;
+  if (!navGesture.dragging) {
+    const dx = Math.abs(event.clientX - navGesture.x);
+    const dy = Math.abs(event.clientY - navGesture.y);
+    if (dy >= 10 && dy >= dx) {
+      suppressNavClick = true;
+      navGesture = undefined;
+      return;
+    }
+    if (dx < 10 || dx <= dy) return;
+    navGesture.dragging = true;
+    suppressNavClick = true;
+    navigation.setPointerCapture(event.pointerId);
+    navigation.dataset.dragging = "";
+  }
+  const first = navigationLinks[0].getBoundingClientRect();
+  const last = navigationLinks.at(-1).getBoundingClientRect();
+  const pill = navigation.querySelector(".nav-selection").getBoundingClientRect();
+  const left = Math.max(first.left, Math.min(last.right - pill.width, event.clientX - pill.width / 2));
+  const origin = navigation.getBoundingClientRect().left + navigation.clientLeft;
+  navigation.style.setProperty("--nav-drag-x", `${left - origin}px`);
+});
+
+function endNavGesture(event, commit = false) {
+  if (event.pointerId !== navGesture?.pointer) return;
+  const { dragging } = navGesture;
+  navGesture = undefined;
+  if (!dragging) return;
+  let target;
+  if (commit && mobileNavigation.matches) {
+    target = navigationLinks.find(link => event.clientX <= link.getBoundingClientRect().right) ?? navigationLinks.at(-1);
+  }
+  delete navigation.dataset.dragging;
+  navigation.style.removeProperty("--nav-drag-x");
+  positionNavSelection(true, target);
+  if (target) location.hash = target.hash;
+}
+
+navigation.addEventListener("pointerup", event => endNavGesture(event, true));
+navigation.addEventListener("pointercancel", event => endNavGesture(event));
+navigation.addEventListener("lostpointercapture", event => {
+  if (event.target === navigation) endNavGesture(event);
+});
+navigation.addEventListener("click", event => {
+  if (!suppressNavClick || event.detail === 0) return;
+  suppressNavClick = false;
+  event.preventDefault();
+}, true);
+
 function render(moveFocus = false) {
   const current = route();
   const migrationPage = migrationPages.includes(current.page);
@@ -740,7 +824,8 @@ function render(moveFocus = false) {
     }
   } else if (!trainingPage) session = undefined;
   const activePage = ["review", "memory"].includes(current.page) ? "mistakes" : migrationPage || trainingPage || cognitivePage || planPage || current.page === "presets" ? "home" : current.page;
-  for (const link of document.querySelectorAll(".nav a")) {
+  const previousTab = navigation.querySelector('[aria-current="page"]');
+  for (const link of navigationLinks) {
     if (link.hash === `#${activePage}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -752,6 +837,7 @@ function render(moveFocus = false) {
   layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || migrationPage && migration.activeFocus() ||
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
+  positionNavSelection(previousTab !== navigation.querySelector('[aria-current="page"]'));
   if (current.page === "home" && view.querySelector("[data-resume-deadline]")) {
     resumeTimer = setInterval(() => {
       for (const element of view.querySelectorAll("[data-resume-deadline]")) {
@@ -798,7 +884,7 @@ async function refreshAttempts(update = true) {
 const channel = "BroadcastChannel" in window ? new BroadcastChannel(`xingce:${new URL("./", location.href).pathname}`) : null;
 channel?.addEventListener("message", () => refreshAttempts());
 const trainingContext = {
-  view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
+  view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
   async changed() {
     await refreshAttempts(false);
@@ -1076,6 +1162,7 @@ window.addEventListener("hashchange", () => {
   if (analysisDrawer.open) analysisDrawer.close();
   if (!migration.leave(route().page)) {
     history.replaceState(history.state, "", renderedHash || "#home");
+    positionNavSelection(true);
     return;
   }
   const next = route();
@@ -1302,6 +1389,11 @@ async function enableOffline() {
   }
 }
 
+if ("ResizeObserver" in window) {
+  const navResize = new ResizeObserver(() => positionNavSelection());
+  for (const element of [navigation, ...navigationLinks]) navResize.observe(element);
+}
+window.addEventListener("resize", () => positionNavSelection());
 render();
 refreshAttempts();
 enableOffline();

@@ -1,5 +1,5 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v55";
+const version = "v63";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
@@ -7,8 +7,8 @@ const paths = [
   "./index.html", "./styles.css", "./app.js", "./draft-storage.js", "./preset-storage.js", "./questions.js", "./learning.js", "./calculation.js", "./migration.js", "./math-notation.js",
   "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind-settings.js", "./mind.js", "./activities.js", "./local-writes.js",
   "./sync.js", "./sync-config.js", "./sync-state.js", "./sync-preferences.js", "./training-plan.js", "./training-plan-ui.js",
-  "./manifest.webmanifest", "./assets/hero-indigo.jpg", "./assets/icon-32.png", "./assets/icon-192.png", "./assets/icon-512.png",
-  "./assets/apple-touch-icon.png", "./assets/maskable-512.png",
+  "./manifest.webmanifest", "./assets/icon-32.png?v=63", "./assets/icon-192.png?v=63", "./assets/icon-512.png?v=63",
+  "./assets/apple-touch-icon.png?v=63", "./assets/maskable-512.png?v=63",
   ...symbols.map(name => `./assets/${name}.png`),
 ];
 const urls = new Set(paths.map(path => new URL(path, self.registration.scope).href));

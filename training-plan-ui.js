@@ -1,7 +1,7 @@
 import { openDraftSlot } from "./draft-storage.js";
 import { normalizeAnswer } from "./calculation.js";
 import { practiceRuns, storeAttempts } from "./learning.js";
-import { formatMathText } from "./math-notation.js";
+import { displayAnswer, formatMathText } from "./math-notation.js";
 import { dailyRecommendation, entryOutcome, planQuestions, questionType, roundEntries, skillProgress,
   trainingLengths, trainingLevels, trainingModes } from "./training-plan.js";
 
@@ -36,7 +36,7 @@ function readDrafts(raw) {
   return {};
 }
 
-export function createTrainingPlan({ view, escape, time, icon, heading, openModal, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed }) {
+export function createTrainingPlan({ view, escape, time, icon, panelSymbol, heading, openModal, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed }) {
   const slot = openDraftSlot(storageKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
   const drafts = readDrafts(slot.read());
   let round;
@@ -225,7 +225,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
             <div class="plan-review-body">${material(question.data)}<p>${format(question.prompt)}</p>
               ${question.options ? `<p class="muted">选项 ${question.options.map(format).join("、")}</p>` : ""}
               <dl class="plan-answer-pair"><div><dt>你的答案</dt><dd>${entry.selected === null ? "—" : format(entry.selected)}</dd></div>
-                <div><dt>${range ? "标准答案" : "正确答案"}</dt><dd>${format(question.answer)}</dd></div>
+                <div><dt>${range ? "标准答案" : "正确答案"}</dt><dd>${format(displayAnswer(question))}</dd></div>
                 ${range ? `<div class="answer-range"><dt>可接受范围</dt><dd>${range}</dd></div>` : ""}</dl>
               <p>${format(question.explanation)}</p></div></details></li>`;
         }).join("")}
@@ -549,18 +549,29 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
       return configure(page);
     },
     progress() {
-      return `<section class="surface stats-panel plan-stats"><h2 class="panel-title">${icon("target")}计算题型进步</h2>
-        <p class="muted">新题按首次作答比较最近 10 道和此前 10 道。复练正确率单独计算。</p>
-        <div class="table-wrap"><table class="topic-stats"><thead><tr>
-          <th scope="col">题型</th><th scope="col">样本</th><th scope="col">正确率</th><th scope="col">平均用时</th><th scope="col">复练正确率</th><th scope="col">建议</th>
-        </tr></thead><tbody>${skillProgress(attempts()).map(({ key, name, target, recent, previous, review, reason }) => {
+      const skills = skillProgress(attempts());
+      return `<section class="surface stats-panel plan-stats" aria-labelledby="plan-stats-title">
+        <h2 id="plan-stats-title" class="panel-title">${panelSymbol("target")}计算题型进步</h2>
+        ${skills.some(skill => skill.recent.total) ? '<p class="muted plan-stats-intro">最近 10 道新题与此前 10 道对照。</p>' : ""}
+        <ul class="skill-grid">${skills.map(({ key, name, target, recent, previous, review, reason }) => {
           const compare = recent.total >= 3 && previous.total >= 3;
-          return `<tr><th scope="row">${escape(name)}</th><td>${recent.total}</td>
-            <td>${accuracy(recent.accuracy)}${compare ? `<small>前组 ${accuracy(previous.accuracy)}</small>` : ""}</td>
-            <td>${time(recent.average)}<small>${compare ? `前组 ${time(previous.average)} · ` : ""}练习参考 ${target} 秒</small></td>
-            <td>${accuracy(review.accuracy)}${review.total ? `<small>${review.total} 题</small>` : ""}</td>
-            <td>${escape(reason)}<button class="quiet" type="button" data-action="start-skill" data-value="${key}">测新题</button></td></tr>`;
-        }).join("")}</tbody></table></div>
+          return `<li class="skill-card" data-skill="${key}">
+            <div class="skill-card-heading">
+              <div class="skill-card-title">
+                <h3>${escape(name)}</h3>
+                <p class="skill-card-note">${recent.total ? escape(reason) : `暂无${review.total ? "新题" : "作答"} · 参考 ${target} 秒`}</p>
+              </div>
+              <button class="secondary" type="button" data-action="start-skill" data-value="${key}" aria-label="测新题 · ${escape(name)}">测新题</button>
+            </div>
+            ${recent.total || review.total ? `<dl class="skill-metrics">
+              ${recent.total ? `<div><dt>新题正确率</dt><dd>${accuracy(recent.accuracy)}
+                <small>${recent.total} 题${compare ? ` · 前组 ${accuracy(previous.accuracy)}` : ""}</small></dd></div>
+              <div><dt>新题平均用时</dt><dd>${time(recent.average)}
+                <small>${compare ? `前组 ${time(previous.average)}<br>` : ""}参考 ${target} 秒</small></dd></div>` : ""}
+              ${review.total ? `<div><dt>复练正确率</dt><dd>${accuracy(review.accuracy)}<small>${review.total} 题</small></dd></div>` : ""}
+            </dl>` : ""}
+          </li>`;
+        }).join("")}</ul>
       </section>`;
     },
   };

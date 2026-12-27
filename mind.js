@@ -75,7 +75,7 @@ function savedCustom() {
   return {};
 }
 
-export function createMind({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, notify, render, savePreset }) {
+export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, notify, render, savePreset }) {
   let active;
   let page;
   let tick;
@@ -112,7 +112,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
   function home() {
     const marks = ["target", "grid", "spark", "focus"];
     return `${heading("思维能力训练", "", "home")}
-      <div class="mind-catalog">${mindGroups.map(([group, games], index) => `<section class="surface mind-group"><h2 class="panel-title">${icon(marks[index])}${group}</h2>
+      <div class="mind-catalog">${mindGroups.map(([group, games], index) => `<section class="surface mind-group"><h2 class="panel-title">${panelSymbol(marks[index])}${group}</h2>
         <div class="mind-links">${Object.entries(games).map(([game, label]) =>
           `<a href="#mind/${game}"><span>${label}</span>${icon("arrow")}</a>`).join("")}</div></section>`).join("")}</div>
       <div class="action-row"><a class="secondary" href="#mind-history">${icon("book")}思维训练历史</a></div>`;
