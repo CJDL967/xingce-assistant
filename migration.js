@@ -1,9 +1,10 @@
+import { openDraftSlot } from "./draft-storage.js";
 import { analysisTypes, defaultCustom, difficultyLabels, fillQuestionLimits, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
 import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
 
 import { formatFormula, formatMathText, mathElement, mathFraction as fraction, mathIdentifier as variable, mathOperator as operator } from "./math-notation.js";
 
-export const migrationPages = ["calc", "fill", "practical", "round", "result", "history", "detail", "one-table"];
+export const migrationPages = ["calc", "fill", "practical", "round", "review-queue", "result", "history", "detail", "one-table"];
 const titles = { calc: "基础计算练习", fill: "资料分析填空题", practical: "资料分析实战题", reasoning: "数字推理专项" };
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
 const paces = { correct: ["答对自动", "答错停留"], all: "每题自动", manual: "每题手动" };
@@ -25,7 +26,10 @@ const calculationGroups = [
   ["除法", ["divide31", "divide32", "divide53", "divide34"]],
 ];
 const preferenceKey = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
+const keyboardKey = `xingce:keyboards:${new URL("./", import.meta.url).pathname}`;
 const draftKey = `xingce:round-draft:${new URL("./", import.meta.url).pathname}`;
+const reviewDraftKey = `xingce:review-queue:${new URL("./", import.meta.url).pathname}`;
+const isRoundPage = page => page === "round" || page === "review-queue";
 const tableDraftKey = `xingce:table-draft:${new URL("./", import.meta.url).pathname}`;
 const defaultFillAmount = topic => ["annual", "mean"].includes(topic) ? 5 : 10;
 
@@ -83,11 +87,13 @@ function loadPreferences() {
   return preferences;
 }
 
-function loadDraft() {
+function loadDraft(raw, review = false) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(draftKey));
+    const saved = JSON.parse(raw);
     if (saved?.version !== 1) return;
     const { round } = saved;
+    if (review && (round?.review !== true || typeof round.queue?.label !== "string" ||
+        typeof round.queue?.back !== "string")) return;
     if (["calc", "fill", "practical"].includes(round?.mode) &&
         Array.isArray(round.config?.questions) && round.config.amount === round.config.questions.length &&
         Number.isInteger(round.index) && round.index >= 0 && round.config.questions[round.index] &&
@@ -97,9 +103,9 @@ function loadDraft() {
   } catch { /* In-progress practice still works in memory. */ }
 }
 
-function loadTableDraft() {
+function loadTableDraft(raw) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(tableDraftKey));
+    const saved = JSON.parse(raw);
     if (saved?.version !== 1) return {};
     const modes = {};
     for (const mode of ["random", "custom"]) {
@@ -124,18 +130,29 @@ function loadTableDraft() {
   } catch { return {}; }
 }
 
-export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, attempts, changed }) {
+export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts, changed }) {
   const pref = loadPreferences();
   const top = (title, detail, back = "home") => heading(title, detail, back);
   const notation = text => formatMathText(text, escape);
-  let draft = loadDraft();
+  const onDraftFallback = () => notify("这组草稿只保存在当前标签页，关闭前请先完成。");
+  const regularSlot = openDraftSlot(draftKey, onDraftFallback);
+  const reviewSlot = openDraftSlot(reviewDraftKey, onDraftFallback);
+  const tableSlot = openDraftSlot(tableDraftKey, onDraftFallback);
+  let draft = loadDraft(regularSlot.read());
+  let reviewDraft = loadDraft(reviewSlot.read(), true);
   let round;
   let currentPage;
-  const tableDraft = loadTableDraft();
+  let keyboards = {};
+  try { keyboards = JSON.parse(localStorage.getItem(keyboardKey)) ?? {}; }
+  catch { /* Use the screen keypad if local settings are unavailable. */ }
+  const keyboardScope = () => currentPage === "one-table" ? "one-table" : round?.queue ? "review" : round?.mode;
+  const keyboardMode = () => keyboards[keyboardScope()] === "decimal" ? "decimal" : "none";
+  const tableDraft = loadTableDraft(tableSlot.read());
   const tableModes = tableDraft.modes ?? {};
   let table = tableDraft.active;
   let dialogState;
   let advance;
+  const openSettings = new Set();
   let timer;
   let checkpointTimer;
   let resultFilter = { id: null, wrongOnly: false };
@@ -156,26 +173,36 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   function saveDraft(captureInput = true) {
     clearTimeout(checkpointTimer);
-    if (!round || round.review || round.saved) return;
+    if (!round || round.review && !round.queue || round.saved) return;
     const input = captureInput && view.querySelector(".configured-round .numeric-answer:not([readonly])");
     if (input && round.choice === undefined) round.display = input.value;
-    draft = { ...round, startTick: null, answeredAt: undefined, active: round.choice === undefined ? elapsed() : round.active, saving: false };
-    try {
-      sessionStorage.setItem(draftKey, JSON.stringify({ version: 1, round: draft }));
-    } catch { /* The same page can still resume practice from memory. */ }
+    const snapshot = { ...round, pending: undefined, startTick: null, answeredAt: undefined,
+      active: round.choice === undefined ? elapsed() : round.active, saving: false };
+    if (round.queue) saveReviewDraft(snapshot);
+    else {
+      draft = snapshot;
+      regularSlot.write(JSON.stringify({ version: 1, round: draft }));
+    }
+  }
+
+  function saveReviewDraft(snapshot) {
+    reviewDraft = { ...snapshot, startTick: null, pending: undefined, saving: false };
+    reviewSlot.write(JSON.stringify({ version: 1, round: reviewDraft }));
   }
 
   function clearDraft(id) {
     if (draft?.id !== id) return;
     clearTimeout(checkpointTimer);
     draft = undefined;
-    try { sessionStorage.removeItem(draftKey); }
-    catch { /* Storage is unavailable. */ }
+    regularSlot.write(null);
   }
 
-  function resumeDraft() {
-    if (round && !round.saved) return;
-    round = draft && { ...draft, answeredAt: undefined, startTick: document.hidden || draft.choice !== undefined ? null : performance.now() };
+  function resumeDraft(page) {
+    const queue = page === "review-queue";
+    const snapshot = queue ? reviewDraft : draft;
+    if (round && Boolean(round.queue) === queue && (!round.saved || queue && round.id === snapshot?.id)) return;
+    round = snapshot && { ...snapshot, answeredAt: undefined,
+      startTick: document.hidden || snapshot.choice !== undefined ? null : performance.now() };
   }
 
   function message(text, container = view.querySelector("dialog[open]") ?? view) {
@@ -220,26 +247,30 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ? `幂运算 · ${values.custom.powers.map(value => value === 2 ? "平方" : "立方").join("、")} · ${values.custom.baseMode === "range" ? `底数 ${values.custom.baseMin} 至 ${values.custom.baseMax}` : `底数 ${values.custom.baseDigits} 位`}`
       : values.custom ? `首数 ${values.custom.digits} 位 · ${values.custom.operations.join("、")} · 第二个数 ${values.custom.mode === "fixed" ? values.custom.fixed : values.custom.mode === "range" ? `${values.custom.min} 至 ${values.custom.max}` : `${values.custom.secondDigits} 位`}` : "";
     const sections = calc ? calculationGroups : groups;
+    const configuredAmount = values.amount === "default" ? defaultFillAmount(values.selected) :
+      values.amount === "custom" ? values.customAmount : values.amount;
+    const settingsSummary = oneTable ? "" : `${configuredAmount || "自定义"} 题${practical ? ` · ${difficultyLabels[values.difficulty]}` : ""}`;
     return `${header}<div class="practice-config${practical ? "" : " practice-config-split"}">${practical ? "" : `<section class="surface config-panel practice-types">
       <div class="selection-heading"><h2>题型</h2>${calc ? btn("preset", "自定义", "secondary preset-custom", `data-value="custom" aria-pressed="${values.selected === "custom"}"`) : ""}</div>
       ${sections.map(([label, keys]) => `<h3>${label}</h3>${cards(keys)}`).join("")}
       ${calc && values.selected === "custom" ? `<p class="muted">${escape(customDescription)}</p>` : ""}
       ${calc && ["times11", "times15"].includes(values.selected) ? '<p class="muted">两位数固定乘法共有 90 道不同的算式，超过 90 题后会出现重复题。</p>' : ""}
       </section>`}
-      <section class="surface config-panel"><h2>练习设置</h2><div class="practice-preferences">
-      ${practical ? field("题型", `<select name="type" data-pref>${select(practicalTypes, values.type)}</select>`) +
-        choices("difficulty", "难度", difficultyLabels) + choices("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
+      <section class="surface config-panel"><h2>练习设置</h2>
+      ${practical ? field("题型", `<select name="type" data-pref>${select(practicalTypes, values.type)}</select>`) : ""}
+      <details class="practice-more"${openSettings.has(page) ? " open" : ""}><summary>更多设置 <span class="practice-more-value">${escape(settingsSummary)}</span></summary><div class="practice-preferences">
+      ${practical ? choices("difficulty", "难度", difficultyLabels) + choices("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
         choices("layout", "键盘排列", layouts) + (calc || values.quick ? choices("pace", "切题节奏", paces) : "")}
       ${oneTable ? '<p class="muted">按表格字段填写</p>' : choices("amount", "题量", amount)}
       ${!oneTable && values.amount === "custom" ? field(`自定义题量（${quantity.min}–${quantity.max} 题）`, limits(quantity.min, quantity.max, escape(values.customAmount))
         .replace("<input ", '<input data-pref name="customAmount" ')) : ""}
       </div><div class="practice-switches">${toggle("pen", "触控笔模式")}${page === "fill" ? toggle("quick", "快速反馈") : ""}</div>
-      ${ruleNote(calc ? "原端 N-back 行为待核验，网页练习默认关闭。" :
+      </details>${ruleNote(calc ? "原端 N-back 行为待核验，网页练习默认关闭。" :
         practical ? "原端出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。")}
       </section></div><div class="config-actions glass"><div class="action-row">
       ${resumable ? link("round", `继续练习 ${draft.entries.length}/${draft.config.amount}`, "primary") : ""}
       ${btn("start", resumable ? "新开一组" : practical ? "开始答题" : "开始练习", resumable ? "secondary" : "primary")}
-      ${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</div>`;
+      ${oneTable ? "" : btn("save-preset", "保存预设")}${calc ? btn("export-set", "导出题目") : ""}${link(`history/${page}`, page === "fill" ? "记录查看" : "练习历史")}</div>${errorSlot}</div>`;
   }
 
   function customDialog(draft) {
@@ -295,45 +326,93 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     return draft;
   }
 
-  function config(page) {
-    const values = pref[page];
+  function config(page, values = pref[page], generate = true) {
+    if (!Object.hasOwn(pref, page)) throw new Error("无法打开这个练习预设。");
     const amount = page === "fill" && values.amount === "default" ? defaultFillAmount(values.selected) :
       Number(values.amount === "custom" ? values.customAmount : values.amount);
     if (page === "calc" && (!Number.isInteger(amount) || amount < 5 || amount > 100)) throw new Error("题量须为 5 至 100 之间的整数。");
     if (page === "fill" && (!Number.isInteger(amount) || amount < fillQuestionLimits.min || amount > fillQuestionLimits.max)) {
       throw new Error(`题量须为 ${fillQuestionLimits.min} 至 ${fillQuestionLimits.max} 之间的整数。`);
     }
-    const questions = page === "practical" ? makePracticalSet({ ...values, amount }) :
-      makeSet(page, [values.selected], amount, values.custom);
+    if (page === "practical" && (!Number.isInteger(amount) || amount < 1 || amount > 50)) throw new Error("题量须为 1 至 50 之间的整数。");
+    if (page === "calc" && values.selected === "custom") {
+      const problem = validateCustom(values.custom);
+      if (problem) throw new Error(problem);
+    }
+    const recipe = { ...values, amount, mode: page };
+    delete recipe.customAmount;
+    if (values.selected !== "custom") delete recipe.custom;
+    const questions = generate ? (page === "practical" ? makePracticalSet(recipe) :
+      makeSet(page, [values.selected], amount, values.custom)) : undefined;
     const label = (page === "practical" ? practicalTypes[values.type] : (page === "calc" ? presets : analysisTypes)[values.selected]);
-    return { ...values, amount, questions, label };
+    return { ...values, amount, questions, label, recipe };
   }
 
-  function initRound(mode, settings, review) {
-    clearTimeout(advance);
-    round = {
+  function newRound(mode, settings, review) {
+    return {
       id: crypto.randomUUID(), mode, config: settings, review, index: 0, entries: [], started: Date.now(),
       active: 0, startTick: document.hidden ? null : performance.now(), focus: true, digits: digitsFor(settings.layout),
       choice: undefined, ink: settings.pen, display: undefined, saved: false,
     };
   }
 
-  function beginRound(mode) {
-    const settings = config(mode);
-    initRound(mode, settings);
+  function beginRound(mode, recipe, prepared) {
+    const settings = prepared ?? config(mode, recipe);
+    clearTimeout(advance);
+    round = newRound(mode, settings);
     saveDraft(false);
-    if (currentPage === "round") redraw(true);
+    if (location.hash === "#round") redraw(true);
     else location.hash = "round";
   }
 
-  function startNew(mode) {
+  function startNew(mode, recipe, prepared) {
     if (draft) {
       show("新开一组练习？", `<p>当前还有未完成的${titles[draft.mode]}，已答 ${draft.entries.length} / ${draft.config.amount} 题。新开一组会替换这份进度。</p>
-        ${errorSlot}<div class="action-row">${btn("confirm-new", "新开一组", "primary", `data-value="${mode}"`)}${btn("close", "取消", "secondary", "autofocus")}</div>`);
+        ${errorSlot}<div class="action-row">${btn("confirm-new", "新开一组", "primary", `data-value="${mode}"`)}${btn("close", "取消", "secondary", "autofocus")}</div>`, { recipe, prepared });
     } else {
-      try { beginRound(mode); }
+      try { beginRound(mode, recipe, prepared); }
       catch (error) { message(error.message); }
     }
+  }
+
+  function beginReviewQueue(questions, label, back) {
+    const settings = { ...pref.fill, questions, amount: questions.length, label };
+    const state = newRound("fill", settings, true);
+    state.queue = { label, back };
+    saveReviewDraft(state);
+    if (location.hash === "#review-queue") {
+      clearTimeout(advance);
+      round = undefined;
+      redraw(true);
+    } else location.hash = "review-queue";
+  }
+
+  function startReview(questions, label, back) {
+    if (!questions.length) return notify("当前没有可复练的题。");
+    if (reviewDraft && !reviewDraft.saved) {
+      show("有一组复练尚未完成", `<p>已答 ${reviewDraft.entries.length} / ${reviewDraft.config.amount} 题。</p>
+        <div class="action-row">${link("review-queue", "继续原复练", "primary")}
+        ${btn("replace-review", "开始新复练")}${btn("close", "取消")}</div>`, { questions, label, back });
+      return;
+    }
+    beginReviewQueue(questions, label, back);
+  }
+
+  function reviewQueueResult() {
+    const { queue, entries, config } = round;
+    const stats = summarize(entries);
+    const wrong = stats.total - stats.correct;
+    const backLabel = queue.back === "memory" ? "返回间隔复习" : "返回来源";
+    return `${top("复练结果", escape(queue.label), queue.back)}
+      <section class="surface config-panel" aria-label="复练成绩"><dl class="summary-list">
+        <div><dt>本次答对</dt><dd>${stats.correct} / ${stats.total}</dd></div>
+        <div><dt>仍需复练</dt><dd>${wrong} 题</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div>
+      </dl><div class="action-row">
+        ${wrong ? btn("retry-review", "再练本次错题", "primary") : link(escape(queue.back), backLabel, "primary")}
+        ${wrong ? link(escape(queue.back), backLabel) : ""}
+      </div></section>
+      <section class="review-list" aria-label="逐题复盘">${entries.map((entry, index) =>
+        reviewCard({ ...entry, run: { mode: "review", position: index + 1, label: config.label } })).join("")}</section>`;
   }
 
   function elapsed() {
@@ -342,7 +421,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   function timerText() {
     const item = round.entries.at(-1);
-    const current = round.choice === undefined ? elapsed() : item?.elapsed ?? 0;
+    const current = round.pending?.elapsed ?? (round.choice === undefined ? elapsed() : item?.elapsed ?? 0);
     return round.mode === "practical" ? time(current) :
       time(round.entries.slice(0, round.choice === undefined ? undefined : -1).reduce((sum, entry) => sum + entry.elapsed, 0) + current);
   }
@@ -376,7 +455,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   }
 
   function numericEditor(label, value, locked = false) {
-    return `<div class="numeric-row"><input class="numeric-answer" type="text" inputmode="none" maxlength="20" autocomplete="off"
+    return `<div class="numeric-row"><input class="numeric-answer" type="text" inputmode="${keyboardMode()}" maxlength="20" autocomplete="off"
       enterkeyhint="done" aria-label="${label}" aria-describedby="numeric-error" value="${escape(value)}" placeholder="输入答案" ${locked ? "readonly" : ""}>
       <div class="numeric-tools">${numberKey("left", "‹", locked)}${numberKey("right", "›", locked)}</div></div>`;
   }
@@ -391,25 +470,34 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   }
 
   function runView() {
-    if (!round) return top("练习已结束", "请从配置页开启新一轮练习。");
-    const { config: settings, mode, index, choice, review } = round;
+    if (!round) return currentPage === "review-queue" ?
+      top("暂无复练队列", "可从错题本或练习结果开始。", "mistakes") : top("练习已结束", "请从配置页开启新一轮练习。");
+    if (round.queue && round.saved) return reviewQueueResult();
+    const { config: settings, mode, index, review, pending, queue } = round;
+    const choice = pending?.selected ?? round.choice;
     const question = settings.questions[index];
     const practical = mode === "practical" && !review;
     const answered = choice !== undefined;
     const numeric = question.input === "numeric";
-    const nextLabel = review ? "返回错题本" : settings.questions.length === index + 1 ? "查看结果" : "下一题";
+    const equation = mode === "calc" || queue && question.topic === "arithmetic";
+    const range = answered && !pending ? answerRangeText(question) : "";
+    const nextLabel = review && !queue ? "返回错题本" : settings.questions.length === index + 1 ? "查看结果" : "下一题";
     return `<div class="training migrated-training configured-round fit-training thumb-training"><header class="training-toolbar glass">
-      ${link(review ? "mistakes" : mode, `${icon("left")}${review ? "返回" : "暂停"}`, "tool-button")}<div class="training-title"><strong>${review ? "错题重练" : titles[mode]}</strong>
+      ${link(queue ? escape(queue.back) : review ? "mistakes" : mode, `${icon("left")}${review && !queue ? "返回" : "暂停"}`, "tool-button")}<div class="training-title"><strong>${escape(queue?.label ?? (review ? "错题重练" : settings.skill ? settings.label : titles[mode]))}</strong>
       <span>${index + 1} / ${settings.questions.length}</span><span class="run-timer">${timerText()}</span></div>
-      <div class="workspace-controls">${btn("ink", "草稿", "tool-button workspace-pen", `aria-pressed="${round.ink}"`)}
-      ${btn("tools", "工具", "tool-button focus-toggle", 'aria-haspopup="dialog"')}</div></header>
-      ${review ? "" : `<progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${settings.questions.length}"></progress>`}
+      <div class="workspace-controls">${btn("ink", "草稿", "tool-button workspace-pen", `aria-pressed="${round.ink}"${pending ? " disabled" : ""}`)}
+      ${btn("tools", "工具", "tool-button focus-toggle", `aria-haspopup="dialog"${pending ? " disabled" : ""}`)}</div></header>
+      ${review && !queue ? "" : `<progress class="round-progress" aria-label="当前题目进度" value="${index + 1}" max="${settings.questions.length}"></progress>`}
       <section class="surface drill fit-stage">
       <div class="round-reading" role="region" tabindex="0" aria-label="题目与材料">
         <p class="question-meta">${escape(question.instruction)}</p>
-        <h1 tabindex="-1" class="${mode === "calc" ? "equation" : "word-problem"}">${mode === "calc" ? formatFormula(question.prompt, escape) : notation(question.prompt)}</h1>
-        ${answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}">
-          <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong><p>${notation(question.explanation)}</p></div>
+        <h1 tabindex="-1" class="${equation ? "equation" : "word-problem"}">${equation ? formatFormula(question.prompt, escape) : notation(question.prompt)}</h1>
+        ${pending ? '<p class="pending-answer" role="status">作答待确认</p>' : answered && !practical ? `<div class="feedback ${isCorrect(question, choice) ? "success" : "failure"}">
+          <div role="status"><strong>${isCorrect(question, choice) ? "答对了" : "答错了"}</strong>
+            ${numeric ? `<dl class="answer-comparison"><div><dt>你的答案</dt><dd>${notation(choice)}</dd></div>
+              <div><dt>标准答案</dt><dd>${notation(question.answer)}</dd></div>
+              ${range ? `<div class="answer-range"><dt>可接受范围</dt><dd>${range}</dd></div>` : ""}</dl>` : ""}
+            <p>${notation(question.explanation)}</p></div>
         </div>` : ""}
         ${material(question.data)}${round.ink ? inkPad() : ""}
       </div>
@@ -417,14 +505,15 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${numeric ? numericEditor("你的答案", choice ?? round.display ?? question.initial ?? "", answered) :
         `<div class="answers">${question.options.map((value, ix) =>
         btn("choice", `<span class="answer-key">${question.options.length === 2 ? ix + 1 : letters[ix]}</span><strong>${notation(value)}</strong>`,
-        `answer ${answered && !practical && value === question.answer ? "correct" :
-          answered && value === choice ? practical ? "selected" : "incorrect" : ""}`,
+        `answer ${answered && !pending && !practical && value === question.answer ? "correct" :
+          answered && value === choice ? practical || pending ? "selected" : "incorrect" : ""}`,
           `data-value="${ix}" aria-pressed="${value === choice}" ${answered ? "disabled" : ""}`)).join("")}</div>`}
       ${numeric ? answerError : errorSlot}
       ${numeric ? keypad(round.digits, answered ? "next" : "numeric-submit", answered ? nextLabel : "确定", answered,
-        review && answered ? link("mistakes", nextLabel, "primary keypad-submit thumb-submit") : undefined) :
-        `<div class="action-row compact-continue">${review && answered ? link("mistakes", nextLabel, "primary") :
-          btn("next", practical && index + 1 === settings.questions.length ? "提交答案" : nextLabel, "primary", answered ? "" : "disabled")}</div>`}
+        pending ? btn("undo", "撤销作答", "secondary keypad-submit thumb-submit") :
+        review && !queue && answered ? link("mistakes", nextLabel, "primary keypad-submit thumb-submit") : undefined) :
+        `<div class="action-row compact-continue">${review && !queue && answered ? link("mistakes", nextLabel, "primary") :
+          pending ? btn("undo", "撤销作答", "secondary") : btn("next", practical && index + 1 === settings.questions.length ? "提交答案" : nextLabel, "primary", answered ? "" : "disabled")}</div>`}
       </div></section></div>`;
   }
 
@@ -448,20 +537,53 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   function record(question, selected) {
     const { id, mode, config: settings, started, index } = round;
     return {
-      id: crypto.randomUUID(), question, selected, at: Date.now(), elapsed: elapsed(),
-      ...(round.review ? {} : { run: { id, mode, label: settings.label, amount: settings.amount,
-        started, position: index + 1, settings: mode === "practical" ?
+      id: `${id}:${index + 1}`, question, selected, at: Date.now(), elapsed: elapsed(),
+      ...(round.review ? { reviewed: true } : { run: { id, mode, label: settings.label, amount: settings.amount,
+        started, position: index + 1, ...(settings.recipe ? { recipe: settings.recipe } : {}),
+        ...(settings.skill ? { skill: settings.skill } : {}), settings: mode === "practical" ?
           `${difficultyLabels[settings.difficulty]} · ${settings.presentation === "material" ? "文字图表" : "直接公式"}` :
           `${layouts[settings.layout] ?? "正序"}键盘 · ${settings.pen ? "触控笔开启" : "触控笔关闭"}` } }),
     };
   }
 
   function submitChoice(value) {
-    if (!round || round.choice !== undefined) return;
+    if (!round || round.saved || round.pending || round.choice !== undefined) return;
     const question = round.config.questions[round.index];
     const entry = record(question, value);
+    const queueAnswer = Boolean(round.queue);
+    if (queueAnswer || !round.review && (round.mode === "practical" || advancesAutomatically(question, value))) {
+      const state = round;
+      round.pending = entry;
+      round.display = question.input === "numeric" ? value : undefined;
+      saveDraft(false);
+      redraw();
+      view.querySelector(".round-reading h1")?.focus({ preventScroll: true });
+      advance = setTimeout(() => {
+        if (round !== state || round.pending !== entry) return;
+        round.pending = undefined;
+        commitChoice(entry);
+        const feedbackDelay = question.tolerance !== undefined ? 2400 : queueAnswer ? 900 : 650;
+        if (queueAnswer) {
+          if (state.index + 1 < state.config.amount && isCorrect(question, value)) advance = setTimeout(next, feedbackDelay);
+        } else if (state.mode === "practical") next();
+        else advance = setTimeout(next, feedbackDelay);
+      }, 1500);
+      return;
+    }
+    commitChoice(entry);
+  }
+
+  function undoChoice() {
+    if (!round?.pending) return;
+    clearTimeout(advance);
+    round.pending = undefined;
+    redraw();
+    (elementInput() ?? view.querySelector('[data-m="choice"]'))?.focus({ preventScroll: true });
+  }
+
+  function commitChoice(entry) {
     round.entries.push(entry);
-    round.choice = value;
+    round.choice = entry.selected;
     round.answeredAt = performance.now();
     saveDraft(false);
     redraw();
@@ -472,20 +594,17 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         region.scrollTop += explanation.getBoundingClientRect().top - region.getBoundingClientRect().top;
       }
     }
-    if (round.review) {
+    if (round.review && !round.queue) {
       storeAttempts([entry]).then(changed).catch(() => notify("无法保存本次重练。"));
-    } else if (round.mode === "practical") {
-      next();
-    } else if (advancesAutomatically(question, value)) {
-      advance = setTimeout(next, isCorrect(question, value) ? 720 : 1500);
     }
   }
 
   function next() {
-    if (!round || round.choice === undefined || round.review) return;
+    if (!round || round.saving || round.saved || round.choice === undefined || round.review && !round.queue) return;
     clearTimeout(advance);
     if (round.index + 1 === round.config.questions.length) {
-      askFinish();
+      if (round.queue) finish();
+      else askFinish();
       return;
     }
     const question = round.config.questions[round.index];
@@ -527,8 +646,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       await storeAttempts(round.entries);
       await changed();
       round.saved = true;
-      clearDraft(round.id);
-      location.replace(back ? `#${round.mode}` : `#result/${encodeURIComponent(round.id)}`);
+      if (round.queue) {
+        saveReviewDraft(round);
+        redraw(true);
+      } else {
+        clearDraft(round.id);
+        location.replace(back ? `#${round.mode}` : `#result/${encodeURIComponent(round.id)}`);
+      }
     } catch {
       message("无法保存练习结果，请检查浏览器的存储权限。");
     } finally {
@@ -538,14 +662,16 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   function reviewCard({ question, selected, elapsed: duration, run }) {
     const correct = isCorrect(question, selected);
+    const range = answerRangeText(question);
     return `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
       <span class="status-tag ${correct ? "right-text" : "wrong-text"}">${correct ? "回答正确" : "回答错误"}</span></div>
       <h2>${notation(question.prompt)}</h2>${material(question.data)}
       ${question.options ? `<ol class="review-options">${question.options.map((value, index) =>
         `<li class="${value === question.answer ? "right-text" : value === selected ? "wrong-text" : ""}">${question.options.length === 2 ? index + 1 : letters[index]}. ${notation(value)}</li>`).join("")}</ol>` : ""}
       <dl class="review-answers"><div><dt>你的${question.options ? "选择" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(selected)]}. ` : ""}${notation(selected)}</dd></div>
-        <div><dt>正确${question.options ? "选项" : "答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${notation(question.input === "numeric" && question.tolerance ? Number(question.answer).toFixed(2) : question.answer)}</dd></div>
-        <div><dt>单题用时</dt><dd>${time(duration)}</dd></div></dl>
+        <div><dt>${question.options ? "正确选项" : "标准答案"}</dt><dd>${question.options?.length === 4 ? `${letters[question.options.indexOf(question.answer)]}. ` : ""}${notation(question.answer)}</dd></div>
+        <div><dt>单题用时</dt><dd>${time(duration)}</dd></div>
+        ${range ? `<div class="answer-range"><dt>可接受范围</dt><dd>${range}</dd></div>` : ""}</dl>
       <p class="muted review-explanation">${notation(question.explanation)}</p>
       ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
   }
@@ -561,11 +687,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       <section class="surface config-panel"><dl class="summary-list"><div><dt>共</dt><dd>${found.amount} 题</dd></div>
       <div><dt>答对</dt><dd>${stats.correct} 题</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div></dl>
       ${stats.total < found.amount ? `<p class="muted">已作答 ${stats.total} 题，未作答 ${found.amount - stats.total} 题。</p>` : ""}</section>
+      ${reviewActions(found.entries, found.id)}
       <div class="segmented" role="group" aria-label="筛选复盘题目">${btn("filter-result", `全部 ${stats.total}`, "", `data-value="all" aria-pressed="${!resultFilter.wrongOnly}"`)}
       ${btn("filter-result", `错题 ${errors}`, "", `data-value="wrong" aria-pressed="${resultFilter.wrongOnly}"`)}</div>
       <section class="review-list" aria-label="逐题复盘">${visible.length ? visible.map(reviewCard).join("") :
         emptyState("check", "本组没有错题", "", btn("filter-result", "查看全部题目", "secondary", 'data-value="all"'))}</section>
-      <div class="config-actions glass"><div class="action-row">${immediate && Object.hasOwn(pref, found.mode) ? btn("repeat-result", "再练一组", "primary", `data-value="${found.mode}"`) : ""}
+      <div class="config-actions glass"><div class="action-row">${found.skill || found.recipe || immediate && Object.hasOwn(pref, found.mode) ? btn("repeat-result",
+        found.skill ? "再测同类新题" : found.recipe ? "再练同类题" : "按当前设置再练", "primary", `data-value="${escape(found.id)}"`) : ""}
       ${link(immediate ? found.mode : `history/${found.mode}`, "返回")}</div>${errorSlot}</div>`;
   }
 
@@ -621,7 +749,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       return [mode, draft];
     }));
     try {
-      sessionStorage.setItem(tableDraftKey, JSON.stringify({ version: 1, active: table.mode, modes }));
+      tableSlot.write(JSON.stringify({ version: 1, active: table.mode, modes }));
     } catch { /* Practice still works in memory if browser storage is unavailable. */ }
   }
 
@@ -678,6 +806,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const questions = oneTableQuestions(table.data);
     const answered = Object.entries(table.answers);
     const score = answered.filter(([index, answer]) => isCorrect(questions[index], answer)).length;
+    const mistakes = answered.length - score;
     const firstEmpty = questions.findIndex((question, index) => question.computable && !Object.hasOwn(table.answers, index));
     return `<div class="one-table-workspace${guided ? " one-table-practice" : ""}"${table.saving ? ' inert aria-busy="true"' : ""}>${top("一表通算", undefined, "fill")}
       <section class="surface one-table-settings"><div class="one-table-toolbar"><div class="segmented" role="group" aria-label="一表通模式">
@@ -693,7 +822,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       }).join("")}</div>
       </section>
       ${guided ? guidedTable(questions, answered.length) :
-      `<section class="surface one-table-data" tabindex="0" aria-label="一表通算字段"><table class="one-table"><thead><tr><th scope="col">${custom ? "字段与公式" : "字段与公式入口"}</th><th scope="col">${custom || table.confirmed ? "结果" : "你的答案"}</th>
+      `<section class="surface one-table-data" tabindex="0" aria-label="一表通算字段"><table class="one-table"><thead><tr><th scope="col">${custom ? "字段与公式" : "字段与公式入口"}</th><th scope="col">${custom ? "结果" : table.confirmed ? "标准答案" : "你的答案"}</th>
       ${!custom && table.confirmed ? '<th scope="col">作答</th>' : ""}</tr></thead><tbody>
       ${questions.map((question, index) => {
         const selected = table.answers[index];
@@ -703,9 +832,11 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         else if (!custom && !table.confirmed) output = question.computable ? btn("table-field",
           display && display !== selected ? "继续填写" : selected === undefined ? "填写" : escape(selected),
           "secondary", `data-value="${index}" aria-label="${escape(question.prompt)}：${selected === undefined ? "填写答案" : escape(selected)}"`) : "无法计算";
-        if (table.confirmed) output = question.computable ? Number(question.answer).toFixed(2) : "无法计算";
+        const range = !custom && table.confirmed ? answerRangeText(question) : "";
+        if (table.confirmed) output = question.computable ? custom ? Number(question.answer).toFixed(2) : notation(question.answer) : "无法计算";
         return `<tr><th scope="row">${custom ? `${escape(question.prompt)}<div class="one-table-formula">${tableFormula(question)}</div>`
-          : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td${custom ? " data-table-result" : ""}>${output}</td>
+          : btn("table-formula", escape(question.prompt), "formula-link", `data-value="${index}"`)}</th><td${custom ? " data-table-result" : table.confirmed ? ' class="one-table-standard"' : ""}>${output}
+          ${range ? `<small class="one-table-range">可接受 ${range}</small>` : ""}</td>
           ${!custom && table.confirmed ? `<td>${selected === undefined ? "未作答" :
             `<span class="${isCorrect(question, selected) ? "right-text" : "wrong-text"}"><span aria-hidden="true">${isCorrect(question, selected) ? "✓" : "×"}</span>
             你：${escape(selected)} <span class="sr-only">${isCorrect(question, selected) ? "正确" : "错误"}</span></span>`}</td>` : ""}</tr>`;
@@ -715,6 +846,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
           btn("table-submit", custom ? "计算结果" : pending ? "重试保存" : "提交答案", "primary")}
         ${!custom && !table.confirmed && !pending ? `<span class="table-progress">已填 ${answered.length}/${questions.length}</span>
           ${btn("table-field", "继续作答", "secondary", `data-value="${firstEmpty < 0 ? table.index : firstEmpty}"`)}` : ""}
+        ${!custom && table.confirmed && mistakes ? `<button class="primary" type="button" data-review-kind="wrong"
+          data-run-id="${escape(table.id)}">练本表错题 · ${mistakes} 题</button>` : ""}
         ${pending ? '<span class="table-progress">等待保存本次结果</span>' : btn("table-reset", custom ? "清空数据" : "刷新数据")}</div>${errorSlot}</div>`}</div>`;
   }
 
@@ -760,6 +893,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     redrawTable();
     try {
       if (selected.length) await storeAttempts(selected);
+      if (selected.length) await changed();
       state.confirmed = true;
     } catch {
       notify("学习记录暂未保存，请重试。");
@@ -768,7 +902,6 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       saveTableDraft();
       if (table === state && view.querySelector(".one-table-workspace")) redrawTable();
     }
-    if (state.confirmed && selected.length) await changed();
   }
 
   function openTableField(index) {
@@ -868,7 +1001,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   }
 
   function queueCheckpoint() {
-    if (currentPage !== "round" || !round || round.review) return;
+    if (!isRoundPage(currentPage) || !round || round.review && !round.queue) return;
     clearTimeout(checkpointTimer);
     checkpointTimer = setTimeout(saveDraft, 180);
   }
@@ -959,8 +1092,12 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     if (!input.matches("[data-pref]") || input.type === "radio" && !input.checked) return;
     pref[currentPage][input.name] = input.type === "checkbox" ? input.checked : input.value;
     savePreferences();
-    if (input.name === "amount" || input.name === "quick") {
-      const focus = input.type === "radio" ? '[name="amount"]:checked' : '[name="quick"]';
+    const detailsValue = view.querySelector(".practice-more-value");
+    if (input.name === "customAmount" && detailsValue) {
+      detailsValue.textContent = `${input.value || "自定义"} 题${currentPage === "practical" ? ` · ${difficultyLabels[pref.practical.difficulty]}` : ""}`;
+    }
+    if (["amount", "quick", "difficulty"].includes(input.name)) {
+      const focus = `[name="${input.name}"]${input.type === "radio" ? ":checked" : ""}`;
       redraw();
       view.querySelector(focus)?.focus({ preventScroll: true });
     }
@@ -985,6 +1122,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   view.addEventListener("toggle", event => {
     const hint = event.target;
+    if (hint.isConnected && hint.matches(".practice-config .practice-more")) {
+      if (hint.open) openSettings.add(currentPage);
+      else openSettings.delete(currentPage);
+    }
     if (!hint.matches(".one-table-reading .one-table-hint[open]")) return;
     const reading = hint.closest(".one-table-reading");
     const bottom = hint.getBoundingClientRect().bottom;
@@ -1018,9 +1159,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     if (target.closest("textarea, select, [contenteditable]") || target.matches("input:not(.numeric-answer)")) return;
     const question = round.config.questions[round.index];
     if (event.key === "Enter" && !target.closest("button, a")) {
+      if (round.pending) return;
       if (round.choice !== undefined) {
         event.preventDefault();
-        if (round.review) location.hash = "mistakes";
+        if (round.review && !round.queue) location.hash = "mistakes";
         else next();
       } else if (question.input === "numeric") {
         event.preventDefault();
@@ -1040,9 +1182,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!round || currentPage !== "round") return;
+    if (!round || round.saved || !isRoundPage(currentPage)) return;
     if (document.hidden) {
       clearTimeout(advance);
+      if (round.pending) {
+        round.pending = undefined;
+        redraw();
+      }
       saveDraft();
     }
     if (round.choice !== undefined) return;
@@ -1050,7 +1196,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     round.startTick = document.hidden ? null : performance.now();
   });
   window.addEventListener("pagehide", () => {
-    if (currentPage === "round") saveDraft();
+    if (isRoundPage(currentPage)) saveDraft();
     if (isGuidedTable()) captureTableInput(elementInput());
   });
 
@@ -1060,7 +1206,37 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const button = event.target.closest("button[data-m]");
     if (!button) return;
     const { m: action, value } = button.dataset;
+    const more = view.querySelector(".practice-more");
+    if (more) {
+      if (more.open) openSettings.add(currentPage);
+      else openSettings.delete(currentPage);
+    }
     switch (action) {
+      case "replace-review": {
+        const { questions, label, back } = dialogState;
+        close();
+        beginReviewQueue(questions, label, back);
+        break;
+      }
+      case "retry-review":
+        if (round?.queue && round.saved) {
+          beginReviewQueue(round.entries.filter(entry => !isCorrect(entry.question, entry.selected)).map(entry => entry.question),
+            "本次复练错题", round.queue.back);
+        }
+        break;
+      case "undo": undoChoice(); break;
+      case "save-preset":
+        try {
+          const { recipe, label, amount } = config(currentPage, undefined, false);
+          const pace = paces[recipe.pace];
+          const detail = currentPage === "practical" ?
+            [difficultyLabels[recipe.difficulty], recipe.presentation === "material" ? "文字图表" : "直接公式"] :
+            [`${layouts[recipe.layout]}键盘`, currentPage === "fill" && !recipe.quick ? "每题手动" :
+              Array.isArray(pace) ? pace.join("，") : pace];
+          if (recipe.pen) detail.push("触控笔");
+          savePreset(`${titles[currentPage]} · ${label} · ${amount} 题`, recipe, detail.join(" · "));
+        } catch (error) { message(error.message); }
+        break;
       case "preset":
         if (value === "custom") customDialog({ ...defaultCustom, ...pref.calc.custom, baseMode: "range", baseMin: 2,
           baseMax: 20, baseDigits: 2, powers: [2], ...(pref.calc.custom.kind === "power" ? pref.calc.custom : {}) });
@@ -1094,7 +1270,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         break;
       case "confirm-new":
         try {
-          beginRound(value);
+          beginRound(value, dialogState?.recipe, dialogState?.prepared);
           close();
         } catch (error) { message(error.message); }
         break;
@@ -1104,7 +1280,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         break;
       case "confirm-restart":
         try {
-          beginRound(round.mode);
+          if (round.config.skill) {
+            const skill = round.config.skill;
+            close();
+            startSkill(skill, true);
+            break;
+          }
+          beginRound(round.mode, round.config.recipe);
           close();
         } catch (error) { message(error.message); }
         break;
@@ -1116,6 +1298,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         const input = elementInput();
         if (!input || input.readOnly) break;
         input.inputMode = input.inputMode === "decimal" ? "none" : "decimal";
+        keyboards = { ...keyboards, [keyboardScope()]: input.inputMode };
+        try { localStorage.setItem(keyboardKey, JSON.stringify(keyboards)); } catch { /* Keep this selection in memory. */ }
         input.focus({ preventScroll: true });
         break;
       }
@@ -1155,7 +1339,13 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         show(action === "formula" ? "查看公式" : `正确答案：${escape(question.answer)}`, `<p class="formula-content">${text}</p>${btn("close", "关闭")}`);
         break;
       }
-      case "repeat-result": startNew(value); break;
+      case "repeat-result": {
+        const run = practiceRuns(attempts()).find(item => item.id === value);
+        if (run?.skill) startSkill(run.skill);
+        else if (run?.recipe && run.recipe.mode === run.mode) launchPreset(run.recipe);
+        else if (run && Object.hasOwn(pref, run.mode)) startNew(run.mode);
+        break;
+      }
       case "filter-result":
         resultFilter.wrongOnly = value === "wrong";
         redraw();
@@ -1230,20 +1420,36 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   });
 
   return {
+    startPreset: recipe => startNew(recipe.mode, recipe),
     reloadPreferences: () => Object.assign(pref, loadPreferences()),
-    activeFocus: () => currentPage === "round" && Boolean(round?.focus),
+    startReview,
+    startSkill({ mode, skill, label, questions }, replace = false) {
+      const settings = { ...pref[mode], questions, skill, label: `${label} · 新题`, amount: questions.length };
+      if (replace) beginRound(mode, undefined, settings);
+      else startNew(mode, undefined, settings);
+    },
+    activeFocus: () => isRoundPage(currentPage) && Boolean(round?.focus && !round.saved),
+    pendingTable: () => {
+      const state = tableModes.random;
+      if (!state || state.confirmed || !Object.keys(state.answers).length && !Object.keys(state.drafts).length) return null;
+      return { href: "#one-table/random", title: "一表通算", answered: Object.keys(state.answers).length, amount: tableFieldCount };
+    },
+    pendingReview: () => reviewDraft && !reviewDraft.saved ? {
+      href: "#review-queue", title: reviewDraft.queue.label, source: reviewDraft.queue.back, answered: reviewDraft.entries.length, amount: reviewDraft.config.amount,
+    } : null,
     pendingRound: () => draft ? { href: "#round", title: draft.config.label || titles[draft.mode],
       answered: draft.entries.length, amount: draft.config.amount } : null,
     leave(nextPage) {
-      if (currentPage !== "round" || nextPage === "round" || !round) return true;
+      if (!isRoundPage(currentPage) || nextPage === currentPage || !round) return true;
       if (round.saving) return false;
       clearTimeout(advance);
       saveDraft();
-      if (!round.saved) round = undefined;
+      if (!round.saved || round.queue) round = undefined;
       return true;
     },
     beginReview(question) {
-      initRound(question.topic === "arithmetic" ? "calc" : "fill",
+      clearTimeout(advance);
+      round = newRound(question.topic === "arithmetic" ? "calc" : "fill",
         { ...pref.fill, questions: [question], amount: 1, label: "错题重练" }, true);
       location.hash = "round";
     },
@@ -1259,14 +1465,20 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         });
       }
       currentPage = page;
-      if (page === "round") resumeDraft();
-      if (page === "round" && round) timer = setInterval(() => {
+      if (isRoundPage(page)) resumeDraft(page);
+      if (isRoundPage(page) && round && !round.saved) timer = setInterval(() => {
         const element = view.querySelector(".run-timer");
         if (element) element.textContent = timerText();
       }, 125);
       if (Object.hasOwn(pref, page)) return configure(page);
-      if (page === "round") return runView();
-      if (page === "one-table") return tablePage();
+      if (isRoundPage(page)) return runView();
+      if (page === "one-table") {
+        if (key === "random" && tableModes.random && table !== tableModes.random) {
+          table = tableModes.random;
+          saveTableDraft();
+        }
+        return tablePage();
+      }
       if (page === "result" || page === "detail") return resultPage(key, page === "result");
       if (page === "history") return history(key);
       return "";

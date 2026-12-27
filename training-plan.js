@@ -38,25 +38,65 @@ function skillFor(question) {
   }
 }
 
+export function splitPracticeAttempts(attempts) {
+  const first = [], repeat = [];
+  const seen = new Set();
+  const ordered = [...attempts].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  for (const entry of ordered) {
+    if (entry.selected === null) continue;
+    const key = entry.question.key;
+    (entry.reviewed || seen.has(key) ? repeat : first).push(entry);
+    seen.add(key);
+  }
+  return { first, repeat };
+}
+
+function generateSkillQuestion(key, difficulty, slot, random) {
+  const variants = practiceSkills[key].variants?.[levels.indexOf(difficulty)];
+  return variants
+    ? calculationQuestion(groups[2].includes(key) ? "calc" : "fill", variants[slot % variants.length], undefined, random)
+    : generateQuestion(key, random, difficulty);
+}
+
+export function skillDrill(key, attempts, random = Math.random) {
+  if (!Object.hasOwn(practiceSkills, key)) return null;
+  const skill = skillProgress(attempts).find(item => item.key === key);
+  const seen = new Set(attempts.map(entry => entry.question.key));
+  const questions = [];
+  for (let index = 0; index < 400 && questions.length < 5; index++) {
+    const question = generateSkillQuestion(key, skill.level, index, random);
+    if (seen.has(question.key)) continue;
+    seen.add(question.key);
+    questions.push(question);
+  }
+  return { label: skill.name, questions, mode: groups[3].includes(key) ? "fill" : "calc", skill: key };
+}
+
 export function skillProgress(attempts) {
   const buckets = Object.fromEntries(skills.map(key => [key, []]));
-  for (const entry of attempts) {
-    if (entry.selected === null) continue;
+  const { first, repeat } = splitPracticeAttempts(attempts);
+  const repeats = Object.fromEntries(skills.map(key => [key, []]));
+  for (const entry of first) {
     const skill = skillFor(entry.question);
     if (skill) buckets[skill].push(entry);
+  }
+  for (const entry of repeat) {
+    const skill = skillFor(entry.question);
+    if (skill) repeats[skill].push(entry);
   }
   return skills.map(key => {
     const { name, target } = practiceSkills[key];
     const entries = buckets[key].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
     const recent = summarize(entries.slice(0, 10));
     const previous = summarize(entries.slice(10, 20));
+    const review = summarize(repeats[key].slice(-10));
     const pace = recent.average === null ? 0 : recent.average / (target * 1000);
     const risk = recent.total < 3 ? 1 + (recent.accuracy === null ? 0 : (1 - recent.accuracy) * .5) :
       (1 - recent.accuracy) * 3 + Math.max(0, Math.min(3, pace - 1));
     const reason = recent.total < 3 ? "需要更多样本" : recent.accuracy < .8 && pace > 1
       ? "易错且用时偏长" : recent.accuracy < .8 ? "容易算错" : pace > 1 ? "用时偏长" : "保持手感";
     const level = recent.total < 3 || recent.accuracy < .65 ? "easy" : recent.accuracy >= .9 && pace <= 1 ? "hard" : "normal";
-    return { key, name, target, recent, previous, reason, level, risk };
+    return { key, name, target, recent, previous, review, reason, level, risk };
   });
 }
 

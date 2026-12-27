@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { analysisTypes, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, roundedDivision, validateCustom } from "../calculation.js";
-import { isCorrect, parseBackup, practiceHistory, practiceRuns, serializeBackup, summarize, weekActivity, wrongQuestions } from "../learning.js";
+import { acceptedAnswerRange, isCorrect, memorySchedule, parseBackup, practiceHistory, practiceRuns, reviewQueues, serializeBackup, summarize, weekActivity, wrongQuestions } from "../learning.js";
 import { generateQuestion } from "../questions.js";
 
 function random(seed) {
@@ -68,6 +68,22 @@ test("资料分析填空的原端具体判定样例与网页判分", () => {
   assert.ok(577 * 1059 > 420 * 1104);
   assert.equal(isCorrect({ answer: "100", tolerance: 3 }, "97"), true);
   assert.equal(isCorrect({ answer: "100", tolerance: 3 }, "103.000001"), false);
+});
+
+test("可接受范围与判题共用精确边界，含负数、小数和零", () => {
+  const check = (question, min, max, below, above) => {
+    assert.deepEqual(acceptedAnswerRange(question), { min, max });
+    assert.equal(isCorrect(question, min), true);
+    assert.equal(isCorrect(question, max), true);
+    assert.equal(isCorrect(question, below), false);
+    assert.equal(isCorrect(question, above), false);
+  };
+  check({ answer: "100", tolerance: 5 }, "95", "105", "94.99999999999999999999", "105.00000000000000000001");
+  check({ answer: "-100", tolerance: 5 }, "-105", "-95", "-105.0001", "-94.9999");
+  check({ answer: "0.391234", tolerance: 3 }, "0.37949698", "0.40297102", "0.379496979", "0.402971021");
+  check({ answer: "0", tolerance: 5 }, "0", "0", "-0.00001", "0.00001");
+  assert.equal(acceptedAnswerRange({ answer: "100" }), null);
+  assert.equal(acceptedAnswerRange({ answer: "无法计算", tolerance: 5 }), null);
 });
 
 test("填空各题型可成组，年均增长率和年平均量含图表，比较题为二选一", () => {
@@ -169,4 +185,61 @@ test("按题型汇总、匹配为空以及每页 10 条，且实战全量与过�
   assert.equal(selected.filteredStats.accuracy, .2);
   assert.equal(empty.matching.length, 0);
   assert.deepEqual(empty.overallStats, { total: 10, correct: 3, accuracy: .3, average: 1600, elapsed: 16000 });
+});
+
+
+test("复练队列区分错题、跳过和标记，按原题序合并去重", () => {
+  const make = (id, selected, omitted, marked = false) => ({
+    id, question: { key: id, answer: "12" }, selected, omitted, run: { marked },
+  });
+  const skipped = make("第一题", null, "skipped", true);
+  const wrong = make("第二题", "2");
+  const markedCorrect = make("第三题", "12", undefined, true);
+  const plainOmitted = make("第四题", null, "unanswered");
+  const markedOmitted = make("第五题", null, "unanswered", true);
+  const queues = reviewQueues([skipped, wrong, markedCorrect, plainOmitted, markedOmitted, { ...wrong }]);
+  assert.deepEqual(queues.wrong, [wrong]);
+  assert.deepEqual(queues.skipped, [skipped]);
+  assert.deepEqual(queues.marked, [skipped, markedCorrect, markedOmitted]);
+  assert.deepEqual(queues.all, [skipped, wrong, markedCorrect, markedOmitted]);
+});
+
+
+test("间隔复习回放旧记录，到期答对延长、提前答对不延后、再次答错缩短", () => {
+  const day = 86_400_000;
+  const retry = 20 * 60_000;
+  const start = 1_800_000_000_000;
+  const question = { key: "growth", input: "numeric", answer: "100", tolerance: 3 };
+  const entry = (id, selected, at) => ({ id, question, selected, at });
+  const missed = entry("first", "80", start);
+  const correct = entry("correct", "99", start + 1000);
+  const early = entry("early", "103", correct.at + day - 1);
+  const due = entry("due", "102", correct.at + day);
+  const lapse = entry("lapse", "50", due.at + 100);
+  const ignored = entry("skipped", null, lapse.at + retry);
+  assert.deepEqual(memorySchedule([missed], {}, start).due.map(card => card.dueAt), [start]);
+  assert.equal(memorySchedule([correct, early, missed], {}, early.at).upcoming[0].dueAt, correct.at + day);
+  assert.equal(memorySchedule([missed, early, correct], {}, due.at).due[0].dueAt, due.at);
+  assert.equal(memorySchedule([due, early, correct, missed], {}, due.at).upcoming[0].dueAt, due.at + 3 * day);
+  assert.equal(memorySchedule([due, early, correct, missed, lapse], {}, lapse.at).upcoming[0].dueAt, lapse.at + retry);
+  assert.equal(memorySchedule([ignored, due, early, correct, missed, lapse], {}, ignored.at).due[0].step, 0);
+  assert.deepEqual(memorySchedule([correct, early, missed], { growth: missed.at }, early.at), { due: [], upcoming: [] });
+  assert.deepEqual(memorySchedule([correct, early], {}, early.at), { due: [], upcoming: [] });
+});
+
+test("间隔复习按最早到期排序且长期复习最多间隔 90 天", () => {
+  const day = 86_400_000;
+  const start = 1_800_000_000_000;
+  const question = { key: "tracked", answer: "a" };
+  const entries = [{ id: "miss", question, selected: "b", at: start }];
+  let at = start + 1000;
+  for (const interval of [1, 3, 7, 14, 30, 60, 90, 90]) {
+    entries.push({ id: String(at), question, selected: "a", at });
+    const next = memorySchedule(entries, {}, at).upcoming[0].dueAt;
+    assert.equal(next, at + interval * day);
+    at = next;
+  }
+  entries.push({ id: "earlier", question: { ...question, key: "earlier" }, selected: "b", at: start + 1 });
+  entries.push({ id: "later", question: { ...question, key: "later" }, selected: "b", at: start + 2 });
+  assert.deepEqual(memorySchedule(entries, {}, at).due.map(card => card.question.key), ["earlier", "later", "tracked"]);
 });

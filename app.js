@@ -1,13 +1,14 @@
+import { presetKey, readPresets, samePresetRecipe, writePreset } from "./preset-storage.js";
 import { readActivities, storeActivities } from "./activities.js";
 import { finishLocalWrites } from "./local-writes.js";
 import { createMind, mindPages } from "./mind.js";
 import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
 import { createTrainingPlan, planPages } from "./training-plan-ui.js";
-import { dailyRecommendation } from "./training-plan.js";
+import { dailyRecommendation, skillDrill, splitPracticeAttempts } from "./training-plan.js";
 import { formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
-import { dayKey, decodeBackup, readAttempts, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
+import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { createCloudSync } from "./sync.js";
 import { syncProject } from "./sync-config.js";
 
@@ -50,10 +51,12 @@ try {
 } catch { /* Use the default display settings without storage. */ }
 const toast = document.querySelector("#toast");
 const labels = ["A", "B", "C", "D"];
-const pages = ["home", "mistakes", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages, ...planPages];
+const pages = ["home", "presets", "mistakes", "memory", "stats", "settings", ...migrationPages, ...reasoningPages, ...mindPages, ...planPages];
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" });
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 const number = new Intl.NumberFormat("zh-CN");
+const reviewDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+const memorySetSize = 20;
 const icon = name => `<span class="icon i-${name}" aria-hidden="true"></span>`;
 const escape = value => String(value).replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -65,8 +68,12 @@ let initialized = false;
 let session;
 let toastTimer;
 let timer;
+let memoryTimer;
+let resumeTimer;
 let refreshVersion = 0;
 let mistakeFilter = "open";
+let managingMistakes = false;
+const selectedMistakes = new Set();
 
 function notify(message) {
   clearTimeout(toastTimer);
@@ -89,6 +96,14 @@ function route() {
 }
 
 const trainLink = topic => `#train/${topic}`;
+
+function answerRangeText(question) {
+  const range = acceptedAnswerRange(question);
+  if (!range) return "";
+  const display = value => value.replace(/^-/, "−");
+  return range.min === range.max ? display(range.min) : `${display(range.min)} 至 ${display(range.max)}`;
+}
+
 
 function heading(title, detail, back) {
   return `<header class="page-heading">${back ? `<a class="back-link" href="#${escape(back)}" aria-label="返回上级">${icon("left")}</a>` : ""}
@@ -178,6 +193,41 @@ function moduleCard([key, name, detail, tone, symbol]) {
     : `<a class="topic surface" href="#${key}">${children}</a>`;
 }
 
+const visiblePresets = () => readPresets().filter(item => !item.deleted);
+let savedPresets = visiblePresets();
+
+function persistPreset(item, message) {
+  try {
+    if (!writePreset(item)) return notify("无法保存这组预设，请检查练习设置。");
+    savedPresets = visiblePresets();
+    window.dispatchEvent(new Event("xingce:preferences-changed"));
+    notify(message);
+  } catch { notify("浏览器无法保存预设，请检查站点存储权限。"); }
+}
+
+function savePreset(label, recipe, detail = "") {
+  if (savedPresets.some(item => samePresetRecipe(item.recipe, recipe))) {
+    notify("这组配置已保存在「我的预设」。");
+    return;
+  }
+  persistPreset({ id: crypto.randomUUID(), label, detail, recipe }, "已保存到「我的预设」。");
+}
+
+function presetsPage() {
+  return `${heading("我的预设", "", "home")}
+    ${savedPresets.length ? `<ul class="preset-library">${savedPresets.map(item => `<li class="surface">
+      <div><strong>${escape(item.label)}</strong>${typeof item.detail === "string" && item.detail ? `<small>${escape(item.detail)}</small>` : ""}</div><div class="action-row">
+      <button class="primary" data-preset-start="${escape(item.id)}" type="button">开始</button>
+      <button class="secondary" data-preset-remove="${escape(item.id)}" type="button" aria-label="删除 ${escape(item.label)}">删除</button>
+      </div></li>`).join("")}</ul>` :
+      emptyState("target", "还没有预设", "在练习设置中选择「保存预设」，下次可在这里直接开始。")}`;
+}
+
+function resumeCountdown(deadline) {
+  const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  return `剩 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 function home() {
   const today = dayKey(new Date());
   const practiced = attempts.filter(item => item.selected !== null && dayKey(new Date(item.at)) === today).length;
@@ -186,6 +236,9 @@ function home() {
   const pending = [
     ...trainingPlan.pendingRounds(),
     migration.pendingRound(),
+    migration.pendingReview(),
+    migration.pendingTable(),
+    reasoning.pendingRound(),
   ].filter(Boolean);
   return `
     <header class="dashboard-head">
@@ -204,10 +257,12 @@ function home() {
         <button class="hero-action primary" type="button" data-plan-action="daily-start" aria-label="开始今日训练">开始训练${icon("arrow")}</button>
       </div>
     </section>
+    ${memoryShortcut()}
     ${pending.length ? `<ul class="home-resume" aria-label="可继续的练习">${pending.map(item => `<li>
       <a class="surface resume-card" href="${item.href}">
         <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}</span>
-        <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span><progress
+        <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span>
+          ${item.deadline ? `<time data-resume-deadline="${item.deadline}">${resumeCountdown(item.deadline)}</time>` : ""}<progress
           aria-label="本组已作答题数" value="${item.answered}" max="${item.amount}"></progress></span>
         <span class="resume-label">${item.submitted ? "查看" : "继续"} ${icon("arrow")}</span>
       </a></li>`).join("")}</ul>` : ""}
@@ -221,13 +276,18 @@ function home() {
     </section>
     <section class="home-section home-modules" aria-labelledby="modules-title">
       <div class="section-heading"><h2 id="modules-title">专项训练</h2><div class="home-training-links">
+        <a class="text-link" href="#presets">我的预设${savedPresets.length ? ` · ${savedPresets.length}` : ""}</a>
         <a class="text-link" href="#daily">今日设置</a>
         <a class="text-link" href="#mixed">限时计算 ${icon("arrow")}</a>
       </div></div>
       <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
+      ${savedPresets.length ? `<div class="home-presets action-row" role="group" aria-label="最近保存的预设">
+        ${savedPresets.slice(0, 3).map(item => `<button class="secondary" type="button" data-preset-start="${escape(item.id)}"
+          ${typeof item.detail === "string" && item.detail ? `aria-label="${escape(item.label)} · ${escape(item.detail)}"` : ""}>${escape(item.label)} ${icon("arrow")}</button>`).join("")}</div>` : ""}
     </section>
     <section class="surface home-section home-overview" aria-labelledby="overview-title">
-      <div class="section-heading"><h2 id="overview-title">学习概览</h2><a class="text-link" href="#stats">查看统计 ${icon("arrow")}</a></div>
+      <div class="section-heading"><h2 id="overview-title">学习概览</h2><div class="home-training-links"><a class="text-link" href="#memory">间隔复习</a>
+      <a class="text-link" href="#stats">查看统计 ${icon("arrow")}</a></div></div>
       ${metrics(attempts)}
       <div class="overview-recent">
         <h3>近七天答题量</h3>
@@ -245,11 +305,64 @@ function removedMistakes() {
   return {};
 }
 
-function removeMistake(id) {
-  const record = wrongQuestions(attempts, removedMistakes()).find(item => item.attempt.id === id);
-  if (!record) return;
-  const { question, at } = record.attempt;
-  const modal = openModal("remove-mistake-title", "删除这道错题？",
+function currentMemorySchedule() {
+  return memorySchedule(attempts, removedMistakes());
+}
+
+function displayMemorySchedule() {
+  const schedule = currentMemorySchedule();
+  const next = schedule.upcoming[0];
+  if (next) {
+    const delay = Math.max(50, Math.min(next.dueAt - Date.now(), 86_400_000));
+    memoryTimer = setTimeout(() => {
+      const dialog = document.querySelector("dialog[open]");
+      if (!dialog) render();
+      else dialog.addEventListener("close", () => {
+        if (["home", "memory"].includes(route().page)) render();
+      }, { once: true });
+    }, delay);
+  }
+  return schedule;
+}
+
+function memoryShortcut() {
+  const { due } = displayMemorySchedule();
+  return due.length ? `<a class="surface memory-shortcut" href="#memory">${icon("clock")}
+    <span>间隔复习</span><strong>${number.format(due.length)} 题到期</strong>${icon("arrow")}</a>` : "";
+}
+
+function memoryPage() {
+  const { due, upcoming } = displayMemorySchedule();
+  const showing = due.slice(0, memorySetSize);
+  const pending = migration.pendingReview()?.source === "memory";
+  const list = (cards, label, scheduled) => `<ul class="records memory-questions" aria-label="${label}">${cards.map(({ question, dueAt }) =>
+    `<li class="surface"><div><span class="record-label">${escape(question.variant ?? topics[question.topic].name)}</span>
+      <h2>${formatMathText(question.prompt, escape)}</h2></div>
+      ${scheduled ? `<time class="record-label" datetime="${new Date(dueAt).toISOString()}">${reviewDate.format(dueAt)}</time>` : ""}</li>`).join("")}</ul>`;
+  const headingText = due.length ? `${number.format(due.length)} 题到期` : "暂无到期题目";
+  return `${heading("间隔复习", "", "mistakes")}
+    <section class="surface config-panel memory-summary">
+      <h2>${headingText}</h2>
+      <p class="muted">${due.length ? "按到期时间排列，先复习最早到期的题。" :
+        upcoming.length ? `下次复习 ${reviewDate.format(upcoming[0].dueAt)}` : "做错的题会自动进入复习计划。"}</p>
+      <details class="rule-note"><summary>复习时间怎么安排</summary>
+        <p>首次答错后可立即复习。到期答对后，复习间隔延长为 1、3、7、14、30、60、90 天。再次答错后，20 分钟后可重练。提前答对不会把下一次推迟。</p></details>
+    </section>
+    ${due.length ? list(showing, "本组到期题目", false) : ""}
+    ${!due.length && upcoming.length ? `<h2 class="memory-upcoming-title">接下来的复习</h2>${list(upcoming.slice(0, 5), "接下来的复习", true)}` : ""}
+    ${due.length || pending ? `<div class="config-actions glass"><div class="action-row">
+      ${pending ? '<a class="primary" href="#review-queue">继续本组复习</a>' : ""}
+      ${due.length ? `<button class="${pending ? "secondary" : "primary"}" data-action="start-memory" type="button">
+        ${pending ? "新开一组" : "开始复习"} · ${showing.length} 题</button>` : ""}
+    </div></div>` : ""}`;
+}
+
+function removeMistakes(ids, batch = false) {
+  const records = wrongQuestions(attempts, removedMistakes()).filter(({ attempt, resolved }) =>
+    ids.has(attempt.id) && (!batch || resolved === (mistakeFilter === "resolved")));
+  if (!records.length) return;
+  const count = records.length;
+  const modal = openModal("remove-mistake-title", batch ? `删除所选 ${number.format(count)} 道错题？` : "删除这道错题？",
     `<p>只从本机错题本移除，练习历史和统计会保留。以后再答错这道题，会重新收录。</p>
     <div class="action-row">
       <button class="secondary" type="button" data-close-mistake autofocus>取消</button>
@@ -259,40 +372,101 @@ function removeMistake(id) {
   modal.querySelector("[data-confirm-mistake]").onclick = () => {
     try {
       const removed = removedMistakes();
-      const previous = Object.hasOwn(removed, question.key) && Number.isFinite(removed[question.key]) ? removed[question.key] : 0;
-      localStorage.setItem(removedMistakesKey, JSON.stringify({ ...removed, [question.key]: Math.max(previous, at) }));
+      const cutoffs = Object.fromEntries(records.map(({ attempt: { question, at } }) => {
+        const previous = Object.hasOwn(removed, question.key) && Number.isFinite(removed[question.key]) ? removed[question.key] : 0;
+        return [question.key, Math.max(previous, at)];
+      }));
+      localStorage.setItem(removedMistakesKey, JSON.stringify({ ...removed, ...cutoffs }));
     } catch {
       notify("删除未保存，请检查站点存储权限。");
       return;
     }
     modal.close();
+    managingMistakes = false;
+    selectedMistakes.clear();
     render();
     view.querySelector('.segmented [aria-pressed="true"]')?.focus({ preventScroll: true });
-    notify("已从错题本移除。");
+    notify(`已从错题本移除 ${number.format(count)} 道题。`);
   };
+}
+
+const reviewTitles = { all: "练本组待复盘题", wrong: "练本组错题", skipped: "补练跳过题", marked: "练本组标记题" };
+
+function reviewActions(entries, id) {
+  const queues = reviewQueues(entries);
+  const kinds = ["wrong", "skipped", "marked"].filter(kind => queues[kind].length > 0);
+  if (!kinds.length) return "";
+  if (kinds.length > 1) kinds.unshift("all");
+  return `<section class="surface review-queue-actions" aria-label="开始复盘">
+    <div class="action-row">${kinds.map((kind, index) =>
+      `<button type="button" class="${index ? "secondary" : "primary"}" data-review-kind="${kind}"
+        data-run-id="${escape(id)}">${reviewTitles[kind]} · ${number.format(queues[kind].length)} 题</button>`).join("")}</div></section>`;
+}
+
+function startMistakeQueue(selectedOnly) {
+  const records = wrongQuestions(attempts, removedMistakes());
+  const matching = records.filter(({ attempt, resolved }) =>
+    resolved === (mistakeFilter === "resolved") && (!selectedOnly || selectedMistakes.has(attempt.id)));
+  migration.startReview(matching.map(item => item.attempt.question),
+    selectedOnly ? "所选错题连练" : mistakeFilter === "resolved" ? "已掌握题连练" : "待复习错题连练", "mistakes");
+}
+
+function updateMistakeSelection() {
+  const fields = [...view.querySelectorAll("[data-mistake-select]")];
+  if (!fields.length) return;
+  const checked = fields.filter(field => field.checked).length;
+  view.querySelector(".mistake-selected").textContent = `已选 ${number.format(checked)} 道`;
+  view.querySelector('[data-action="mistake-select-all"]').textContent = checked === fields.length ? "取消全选" : "全选当前列表";
+  view.querySelector('[data-action="remove-selected-mistakes"]').disabled = checked === 0;
+  view.querySelector('[data-action="review-selected-mistakes"]').disabled = checked === 0;
 }
 
 function mistakes() {
   const records = wrongQuestions(attempts, removedMistakes());
   const matching = records.filter(item => item.resolved === (mistakeFilter === "resolved"));
   const openCount = records.filter(item => !item.resolved).length;
+  const checked = matching.filter(({ attempt }) => selectedMistakes.has(attempt.id)).length;
   return `${heading("错题本", "重练答错的题目，巩固容易出错的知识点。")}
-    <div class="segmented" role="group" aria-label="筛选错题">
-      <button type="button" data-filter="open" aria-pressed="${mistakeFilter === "open"}">待复习 ${openCount}</button>
-      <button type="button" data-filter="resolved" aria-pressed="${mistakeFilter === "resolved"}">已掌握 ${records.length - openCount}</button>
-    </div>
-    ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => `
-      <li class="surface"><div><span class="record-label">${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次</span>
-        <h2>${formatMathText(attempt.question.prompt, escape)}</h2>
-        <p>上次错选 ${formatMathText(attempt.selected, escape)}<span class="inline-gap">正确答案 ${formatMathText(attempt.question.answer, escape)}</span></p></div>
+    <div class="mistake-filters">
+      <div class="segmented" role="group" aria-label="筛选错题">
+        <button type="button" data-filter="open" aria-pressed="${mistakeFilter === "open"}">待复习 ${openCount}</button>
+        <button type="button" data-filter="resolved" aria-pressed="${mistakeFilter === "resolved"}">已掌握 ${records.length - openCount}</button>
+      </div>
+      <div class="mistake-tools">
+      ${managingMistakes ? "" : '<a class="text-link" href="#memory">间隔复习</a>'}
+      ${matching.length && !managingMistakes ? '<button class="primary" type="button" data-action="review-mistakes">开始连练</button>' : ""}
+      ${matching.length || managingMistakes ? `<button class="secondary" type="button" data-action="manage-mistakes"
+        aria-pressed="${managingMistakes}">${managingMistakes ? "完成选择" : "批量管理"}</button>` : ""}
+    </div></div>
+    ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => {
+      const label = `${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次`;
+      const prompt = formatMathText(attempt.question.prompt, escape);
+      const range = answerRangeText(attempt.question);
+      const answers = `${attempt.question.input === "numeric" ? "上次作答" : "上次错选"} ${formatMathText(attempt.selected, escape)}
+        <span class="inline-gap">${range ? "标准答案" : "正确答案"} ${formatMathText(attempt.question.answer, escape)}</span>
+        ${range ? `<span class="mistake-answer-range">可接受范围 ${range}</span>` : ""}`;
+      return managingMistakes ? `<li class="surface mistake-selectable"><label>
+        <input type="checkbox" data-mistake-select value="${escape(attempt.id)}"
+          aria-label="选择错题 ${escape(attempt.question.prompt)}" ${selectedMistakes.has(attempt.id) ? "checked" : ""}>
+        <span class="mistake-pick-detail"><span class="record-label">${label}</span>
+          <strong class="mistake-pick-prompt">${prompt}</strong><span class="record-label">${answers}</span>
+        </span></label></li>` : `
+      <li class="surface"><div><span class="record-label">${label}</span><h2>${prompt}</h2><p>${answers}</p></div>
         <div class="record-actions">
           <button class="quiet danger-action" type="button" data-action="remove-mistake" data-id="${escape(attempt.id)}">删除</button>
           <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a>
-        </div></li>`).join("")}</ul>`
+        </div></li>`;
+    }).join("")}</ul>`
       : mistakeFilter === "open"
         ? emptyState("book", "暂无待复习错题", "答错的题目会自动收录。", '<a class="secondary" href="#home">前往训练</a>')
         : emptyState("check", "暂无已掌握错题", "重练答对后，题目会移到这里。",
-          openCount ? '<button class="secondary" type="button" data-filter="open">查看待复习</button>' : "")}`;
+          openCount ? '<button class="secondary" type="button" data-filter="open">查看待复习</button>' : "")}
+    ${managingMistakes && matching.length ? `<div class="mistake-batch glass" role="group" aria-label="批量操作">
+      <button class="secondary" type="button" data-action="mistake-select-all">${checked === matching.length ? "取消全选" : "全选当前列表"}</button>
+      <span class="mistake-selected" role="status">已选 ${number.format(checked)} 道</span>
+      <button class="primary" type="button" data-action="review-selected-mistakes" ${checked ? "" : "disabled"}>练所选</button>
+      <button class="danger-button" type="button" data-action="remove-selected-mistakes" ${checked ? "" : "disabled"}>删除所选</button>
+    </div>` : ""}`;
 }
 
 function activityChart(items, compact = false) {
@@ -306,8 +480,15 @@ function activityChart(items, compact = false) {
 }
 
 function stats() {
+  const { first, repeat } = splitPracticeAttempts(attempts);
+  const progress = [[first, "新题 · 首次作答"], [repeat, "原题复练"]].map(([entries, label]) => {
+    const { total, accuracy, average } = summarize(entries);
+    return `<div><dt>${label}</dt><dd>${total ? `${number.format(total)} 题 · ${Math.round(accuracy * 100)}%` : "暂无样本"}</dd>
+      ${total ? `<small>单题平均 ${time(average)}</small>` : ""}</div>`;
+  }).join("");
   return `${heading("学习统计")}
     ${metrics(attempts)}
+    <dl class="surface config-panel summary-list practice-comparison" aria-label="新题和原题复练对比">${progress}</dl>
     <div class="stats-grid">
     <section class="surface stats-panel" aria-labelledby="activity-title">
       <h2 id="activity-title" class="panel-title">${icon("calendar")}近七天答题量</h2>
@@ -334,9 +515,19 @@ function cloudSpaceDetails(usage) {
   const mb = bytes => `${megabytes.format(bytes / 1_000_000)} MB`;
   const remaining = Math.max(0, usage.limit - usage.used);
   const time = new Date(usage.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  const capacity = usage.used >= usage.limit ? "已达到数据库额度" :
+    usage.used >= usage.limit * 0.9 ? "数据库用量已达 90%" : "";
   return `<p><strong>约剩 ${mb(remaining)}</strong></p>
     <progress aria-label="云端数据库已用空间" value="${Math.min(usage.used, usage.limit)}" max="${usage.limit}"></progress>
-    <p>已用 ${mb(usage.used)} / 免费额度 ${mb(usage.limit)} · ${escape(time)} 更新</p>`;
+    <p>已用 ${mb(usage.used)} / 免费额度 ${mb(usage.limit)} · ${escape(time)} 更新</p>
+    ${usage.syncTable !== undefined ? `<dl class="cloud-space-breakdown">
+      <div><dt>行测助手同步表（含索引）</dt><dd>${mb(usage.syncTable)}</dd></div>
+      <div><dt>数据库其他占用</dt><dd>${mb(usage.used - usage.syncTable)}</dd></div>
+    </dl>` : ""}
+    ${capacity ? `<div class="cloud-space-notice"><strong>${capacity}</strong>
+      <p>练习可继续保存在本机。建议先导出学习数据备份。</p>
+      <button class="secondary" type="button" data-action="export">导出备份</button>
+    </div>` : ""}`;
 }
 
 function syncStatusCopy({ email, message, lastSync, pendingCount }) {
@@ -532,6 +723,8 @@ function render(moveFocus = false) {
   const planPage = planPages.includes(current.page);
   const trainingPage = current.page === "train" || current.page === "review";
   clearInterval(timer);
+  clearTimeout(memoryTimer);
+  clearInterval(resumeTimer);
   if (trainingPage && initialized && (session?.key !== current.key || session?.missed !== (current.page === "review"))) {
     let key = current.key;
     if (current.page === "review") {
@@ -546,19 +739,26 @@ function render(moveFocus = false) {
       return;
     }
   } else if (!trainingPage) session = undefined;
-  const activePage = current.page === "review" ? "mistakes" : migrationPage || trainingPage || cognitivePage || planPage ? "home" : current.page;
+  const activePage = ["review", "memory"].includes(current.page) ? "mistakes" : migrationPage || trainingPage || cognitivePage || planPage || current.page === "presets" ? "home" : current.page;
   for (const link of document.querySelectorAll(".nav a")) {
     if (link.hash === `#${activePage}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  const views = { home, mistakes, stats, settings };
+  const views = { home, presets: presetsPage, mistakes, memory: memoryPage, stats, settings };
   const mindHtml = mind.render(current.page, current.key);
   const reasoningHtml = reasoning.render(current.page, current.key);
   const html = mindHtml || reasoningHtml || (planPage ? trainingPlan.render(current.page, current.key) : migrationPage ? migration.render(current.page, current.key) :
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
-  layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || current.page === "round" && migration.activeFocus() ||
+  layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || migrationPage && migration.activeFocus() ||
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
+  if (current.page === "home" && view.querySelector("[data-resume-deadline]")) {
+    resumeTimer = setInterval(() => {
+      for (const element of view.querySelectorAll("[data-resume-deadline]")) {
+        element.textContent = resumeCountdown(Number(element.dataset.resumeDeadline));
+      }
+    }, 1000);
+  }
   if (moveFocus) {
     window.scrollTo(0, 0);
     (view.querySelector("h1") ?? content).focus({ preventScroll: true });
@@ -591,7 +791,7 @@ async function refreshAttempts(update = true) {
   }
   initialized = true;
   const { page } = route();
-  if (update && !session && ["home", "mistakes", "stats", "history", "detail", "result", "reasoning-result", "review", "train", "daily", "mixed", "plan-result"].includes(page) &&
+  if (update && !session && ["home", "mistakes", "memory", "stats", "history", "detail", "result", "reasoning-result", "review", "train", "daily", "mixed", "plan-result"].includes(page) &&
       (first || previousCount !== attempts.length || previousStorage !== storageAvailable)) render();
 }
 
@@ -599,7 +799,7 @@ const channel = "BroadcastChannel" in window ? new BroadcastChannel(`xingce:${ne
 channel?.addEventListener("message", () => refreshAttempts());
 const trainingContext = {
   view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
-  attempts: () => attempts,
+  savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
   async changed() {
     await refreshAttempts(false);
     channel?.postMessage("changed");
@@ -609,6 +809,32 @@ const migration = createMigration(trainingContext);
 const reasoning = createReasoning(trainingContext);
 const mind = createMind(trainingContext);
 const trainingPlan = createTrainingPlan(trainingContext);
+view.addEventListener("click", event => {
+  const control = event.target.closest("[data-preset-start], [data-preset-remove]");
+  if (!control) return;
+  const item = savedPresets.find(entry => entry.id === (control.dataset.presetStart ?? control.dataset.presetRemove));
+  if (!item) return;
+  if (control.hasAttribute("data-preset-remove")) {
+    persistPreset({ id: item.id, deleted: true }, "已删除预设。");
+    render(true);
+    return;
+  }
+  launchPreset(item.recipe);
+});
+
+function startSkill(key, replace = false) {
+  const drill = skillDrill(key, attempts);
+  if (!drill?.questions.length) return notify("这个题型的可出新题暂时已做完。");
+  migration.startSkill(drill, replace);
+}
+
+function launchPreset(recipe) {
+  const { mode } = recipe;
+  if (mode === "mind") mind.startPreset(recipe);
+  else if (mode === "reasoning") reasoning.startPreset(recipe);
+  else if (["daily", "mixed"].includes(mode)) trainingPlan.startPreset(recipe);
+  else migration.startPreset(recipe);
+}
 let syncEmail;
 const cloudSync = createCloudSync(syncProject, state => {
   const emailChanged = syncEmail !== state.email;
@@ -626,6 +852,10 @@ const cloudSync = createCloudSync(syncProject, state => {
   }
   for (const button of view.querySelectorAll('.sync-login button, [data-action="sync-now"]')) button.disabled = state.busy;
 }, async () => {
+  const previousPresets = JSON.stringify(savedPresets);
+  savedPresets = visiblePresets();
+  if (previousPresets !== JSON.stringify(savedPresets) && ["home", "presets"].includes(route().page) &&
+      !document.querySelector("dialog[open]")) render();
   migration.reloadPreferences();
   reasoning.reloadPreferences();
   await Promise.all([refreshAttempts(), mind.refresh()]);
@@ -640,7 +870,7 @@ async function answer(index) {
   if (selected === undefined) return;
   session.elapsed = activeElapsed();
   session.choice = selected;
-  const entry = { id: crypto.randomUUID(), at: Date.now(), elapsed: session.elapsed, selected, question };
+  const entry = { id: crypto.randomUUID(), at: Date.now(), elapsed: session.elapsed, selected, question, ...(session.missed ? { reviewed: true } : {}) };
   render();
   document.querySelector("#next")?.focus({ preventScroll: true });
   try {
@@ -678,11 +908,28 @@ async function exportBackup() {
   }
 }
 
+view.addEventListener("change", event => {
+  const field = event.target;
+  if (!field.matches("[data-mistake-select]")) return;
+  if (field.checked) selectedMistakes.add(field.value);
+  else selectedMistakes.delete(field.value);
+  updateMistakeSelection();
+});
+
 view.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
+  const { reviewKind, runId } = button.dataset;
+  if (Object.hasOwn(reviewTitles, reviewKind)) {
+    const run = practiceRuns(attempts).find(item => item.id === runId);
+    if (run) migration.startReview(reviewQueues(run.entries)[reviewKind].map(entry => entry.question),
+      reviewTitles[reviewKind], location.hash.slice(1));
+    else notify("这组练习记录已不可用。");
+    return;
+  }
   if (button.dataset.choice !== undefined) answer(Number(button.dataset.choice));
   if (button.dataset.filter) {
+    if (mistakeFilter !== button.dataset.filter) selectedMistakes.clear();
     mistakeFilter = button.dataset.filter;
     render();
     view.querySelector(`.segmented [data-filter="${mistakeFilter}"]`)?.focus({ preventScroll: true });
@@ -694,7 +941,34 @@ view.addEventListener("click", event => {
       view.querySelector(".focus-toggle")?.focus();
       break;
     case "next": next(); break;
-    case "remove-mistake": removeMistake(button.dataset.id); break;
+    case "remove-mistake": removeMistakes(new Set([button.dataset.id])); break;
+    case "manage-mistakes":
+      managingMistakes = !managingMistakes;
+      selectedMistakes.clear();
+      render();
+      view.querySelector('[data-action="manage-mistakes"]')?.focus({ preventScroll: true });
+      break;
+    case "mistake-select-all": {
+      const fields = [...view.querySelectorAll("[data-mistake-select]")];
+      const select = fields.some(field => !field.checked);
+      selectedMistakes.clear();
+      for (const field of fields) {
+        field.checked = select;
+        if (select) selectedMistakes.add(field.value);
+      }
+      updateMistakeSelection();
+      break;
+    }
+    case "remove-selected-mistakes": removeMistakes(selectedMistakes, true); break;
+    case "start-memory": {
+      const { due } = currentMemorySchedule();
+      if (due.length) migration.startReview(due.slice(0, memorySetSize).map(card => card.question), "到期间隔复习", "memory");
+      else render();
+      break;
+    }
+    case "start-skill": startSkill(button.dataset.value); break;
+    case "review-mistakes": startMistakeQueue(false); break;
+    case "review-selected-mistakes": startMistakeQueue(true); break;
     case "answer-hand":
     case "reading-size": {
       const hand = button.dataset.action === "answer-hand";
@@ -805,6 +1079,10 @@ window.addEventListener("hashchange", () => {
     return;
   }
   const next = route();
+  if (next.page !== "mistakes") {
+    managingMistakes = false;
+    selectedMistakes.clear();
+  }
   trainingPlan.leave(next.page, next.key);
   renderedHash = location.hash;
   session = undefined;
@@ -812,14 +1090,22 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("focus", () => refreshAttempts());
 window.addEventListener("storage", event => {
-  if (event.key === removedMistakesKey && route().page === "mistakes" && !view.querySelector("dialog[open]")) render();
+  if (event.key === presetKey) {
+    savedPresets = visiblePresets();
+    if (["home", "presets"].includes(route().page) && !document.querySelector("dialog[open]")) render();
+  }
+  if (event.key === removedMistakesKey && ["home", "mistakes", "memory"].includes(route().page) &&
+      !view.querySelector("dialog[open]")) render();
 });
 document.addEventListener("visibilitychange", () => {
   if (session && session.choice === undefined) {
     session.active = activeElapsed();
     session.started = document.hidden ? null : performance.now();
   }
-  if (!document.hidden) refreshAttempts();
+  if (!document.hidden) {
+    if (["home", "memory"].includes(route().page) && !document.querySelector("dialog[open]")) render();
+    refreshAttempts();
+  }
 });
 document.addEventListener("keydown", event => {
   if (!session || event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
@@ -927,8 +1213,8 @@ async function enableOffline() {
     workers.addEventListener("controllerchange", compareVersion);
     notice.querySelector("button").addEventListener("click", () => {
       const page = route().page;
-      const practice = ["round", "train", "review", "one-table", "reasoning-run", "mind-run", "plan-run"].includes(page);
-      const prompt = ["one-table", "plan-run"].includes(page) ? "练习输入会保留在当前标签页。现在刷新？" : "刷新会结束当前练习。现在刷新？";
+      const practice = ["round", "review-queue", "train", "review", "one-table", "reasoning-run", "mind-run", "plan-run"].includes(page);
+      const prompt = ["one-table", "round", "reasoning-run", "plan-run", "review-queue"].includes(page) ? "已保存的练习草稿可在刷新后继续。现在刷新？" : "刷新会结束当前练习。现在刷新？";
       if (!practice || window.confirm(prompt)) applyUpdate(false);
     });
     const registration = await workers.register("./sw.js", { updateViaCache: "none" });

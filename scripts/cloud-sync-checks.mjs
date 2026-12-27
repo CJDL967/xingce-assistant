@@ -10,6 +10,7 @@ export function cloudFixture() {
   const logins = new Map();
   let revision = 0;
   let password;
+  let pushFailure;
   let databaseUsage = { used_bytes: 52300000, limit_bytes: 500000000 };
   const session = { user: { email, id: "fixture-user" }, access_token: token,
     refresh_token: "fixture-refresh-token", expires_in: 3600 };
@@ -64,6 +65,7 @@ export function cloudFixture() {
         .sort((first, second) => first.revision - second.revision).slice(0, Number(url.searchParams.get("limit"))));
     }
     if (url.pathname === "/rest/v1/rpc/xingce_sync_push") {
+      if (pushFailure) return reply(pushFailure.status, { code: pushFailure.code });
       for (const { kind, id, body: value, seed } of body.changes) {
         const key = `${kind}:${id}`;
         const current = records.get(key);
@@ -78,7 +80,8 @@ export function cloudFixture() {
     reply(404, {});
   }
 
-  return { email, records, logins, serve, hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; } };
+  return { email, records, logins, serve, hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; },
+    setPushFailure: value => { pushFailure = value; } };
 }
 
 export async function checkCloudSync({ js, call, click, contents, exist, until, url, fixture }) {
@@ -228,7 +231,14 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await js('location.hash = "#mixed"');
   await click("[data-plan-form] button[type=submit]");
   await click('[data-plan-action="skip"]');
-  await click('[data-plan-action="select"]');
+  const wrongIndex = await js(`(() => {
+    const key = Object.keys(localStorage).find(name => name.startsWith("xingce:plan-draft:"));
+    const run = JSON.parse(localStorage.getItem(key)).drafts.mixed;
+    const question = run.questions[run.index];
+    return question.options.findIndex(option => option !== question.answer);
+  })()`);
+  await click(`[data-plan-action="select"][data-value="${wrongIndex}"]`);
+  await until(() => js('document.querySelector(".training-title span")?.textContent.includes("已答 1")'), "撤销期结束后计入提交");
   await click('[data-plan-action="finish"]');
   await click('[data-plan-action="submit"]');
   await exist(".plan-results");
@@ -262,5 +272,60 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await js(`location.hash = ${JSON.stringify(resultHash)}`);
   await exist(".plan-results");
   assert.equal(await js('document.querySelectorAll(".plan-review summary").length'), 8);
-  console.log("通过 · 限时综合练习离线提交、联网补传，另一端保留全部题目、跳过和未答状态");
+  await js('location.hash = "#memory"');
+  await exist('[data-action="start-memory"]');
+  assert.match(await contents(".memory-summary h2"), /1 题到期/);
+  console.log("通过 · 限时综合练习离线提交、联网补传，另一端保留跳过和未答状态，并为同步后的错题排期");
+
+  await network(true);
+  await js('location.hash = "#fill"');
+  await click('[data-m="preset"][data-value="annual"]');
+  await click('[data-m="save-preset"]');
+  await js('location.hash = "#presets"');
+  await exist(".preset-library li");
+  assert.match(await contents(".preset-library"), /年均增长率/);
+  const presetRows = () => [...fixture.records.values()].filter(row => row.kind === "preference" && row.id.startsWith("preset."));
+  assert.equal(presetRows().length, 0);
+  await network(false);
+  await until(() => presetRows().length === 1, "离线预设补传");
+
+  await navigate(1);
+  await js('location.hash = "#presets"');
+  await until(async () => /年均增长率/.test(await contents(".preset-library") ?? ""), "预设出现在第二台设备");
+  await click('[data-preset-start]');
+  await exist(".configured-round .question-chart");
+  await js('location.hash = "#calc"');
+  await click('[data-m="save-preset"]');
+  await until(() => presetRows().length === 2, "第二台设备上传自己的预设");
+  await js('location.hash = "#presets"');
+  await until(() => js('document.querySelectorAll(".preset-library li").length === 2'), "两端预设并存");
+  await click('[data-preset-remove][aria-label*="年均增长率"]');
+  await until(() => presetRows().some(row => row.body.deleted === true), "删除预设传播");
+  await navigate(0);
+  await js('location.hash = "#presets"');
+  await until(async () => {
+    const list = await contents(".preset-library");
+    return /两位数加减/.test(list ?? "") && !/年均增长率/.test(list ?? "");
+  }, "另一端收到删除且保留新建预设");
+  console.log("通过 · 预设离线补传、跨端直接开练、并存及删除同步");
+
+  fixture.setDatabaseUsage({ used_bytes: 479000000, limit_bytes: 500000000, sync_table_bytes: 425000000 });
+  await js('location.hash = "#settings"');
+  await click('[data-action="sync-now"]');
+  await space("已达 90%");
+  await space("约剩 21 MB");
+  await space("425 MB");
+  await space("54 MB");
+  await exist(".cloud-space-notice [data-action=export]");
+  fixture.setPushFailure({ status: 402, code: "quota_exceeded" });
+  await seed("quota-held");
+  await click('[data-action="sync-now"]');
+  await status("云端额度受限");
+  assert.ok((await ids()).includes("quota-held"));
+  assert.equal(fixture.records.has("attempt:quota-held"), false);
+  fixture.setPushFailure(null);
+  await click('[data-action="sync-now"]');
+  await until(() => fixture.records.has("attempt:quota-held"), "云端恢复后补传本地待同步记录");
+  await status("已同步");
+  console.log("通过 · 旧版容量接口兼容，同步表占用拆分、90% 备份入口及额度恢复后补传");
 }

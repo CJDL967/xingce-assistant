@@ -5,19 +5,44 @@ import { topics } from "./questions.js";
 
 export const schemaVersion = 1;
 
+const decimalPlaces = 20;
+const isDecimal = value => typeof value === "string" && /^-?\d+(?:\.\d{1,20})?$/.test(value);
+
+function scaledDecimal(value) {
+  const negative = value.startsWith("-");
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const amount = BigInt(whole + fraction.padEnd(decimalPlaces, "0"));
+  return negative ? -amount : amount;
+}
+
+function toleranceBounds(question) {
+  if (!Number.isInteger(question.tolerance) || question.tolerance < 0 || !isDecimal(question.answer)) return null;
+  const expected = scaledDecimal(question.answer);
+  const margin = (expected < 0n ? -expected : expected) * BigInt(question.tolerance);
+  return { min: expected * 100n - margin, max: expected * 100n + margin };
+}
+
+function boundText(value) {
+  // The tolerance multiplier adds two more decimal places for percent arithmetic.
+  const places = decimalPlaces + 2;
+  const digits = (value < 0n ? -value : value).toString().padStart(places + 1, "0");
+  const whole = digits.slice(0, -places);
+  const fraction = digits.slice(-places).replace(/0+$/, "");
+  return (value < 0n ? "-" : "") + whole + (fraction ? `.${fraction}` : "");
+}
+
+export function acceptedAnswerRange(question) {
+  const bounds = toleranceBounds(question);
+  return bounds && { min: boundText(bounds.min), max: boundText(bounds.max) };
+}
+
 export function isCorrect(question, selected) {
   if (selected === null) return false;
   if (question.tolerance === undefined) return selected === question.answer;
-  function scaled(value) {
-    const negative = value.startsWith("-");
-    const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
-    const amount = BigInt(whole + fraction.padEnd(20, "0"));
-    return negative ? -amount : amount;
-  }
-  const expected = scaled(question.answer);
-  const guess = scaled(selected);
-  const abs = value => value < 0n ? -value : value;
-  return abs(guess - expected) * 100n <= abs(expected) * BigInt(question.tolerance);
+  const bounds = toleranceBounds(question);
+  if (!bounds || !isDecimal(selected)) return false;
+  const guess = scaledDecimal(selected) * 100n;
+  return guess >= bounds.min && guess <= bounds.max;
 }
 
 export function summarize(attempts) {
@@ -28,14 +53,67 @@ export function summarize(attempts) {
   return { total, correct, accuracy: total ? correct / total : null, average: total ? elapsed / total : null, elapsed };
 }
 
+export function reviewQueues(entries) {
+  const unique = items => {
+    const seen = new Set();
+    return items.filter(({ question }) => {
+      if (seen.has(question.key)) return false;
+      seen.add(question.key);
+      return true;
+    });
+  };
+  const wrong = entry => entry.selected !== null && !isCorrect(entry.question, entry.selected);
+  const skipped = entry => entry.omitted === "skipped";
+  const marked = entry => entry.run?.marked === true;
+  return {
+    wrong: unique(entries.filter(wrong)),
+    skipped: unique(entries.filter(skipped)),
+    marked: unique(entries.filter(marked)),
+    all: unique(entries.filter(entry => wrong(entry) || skipped(entry) || marked(entry))),
+  };
+}
+
+const memoryIntervals = [1, 3, 7, 14, 30, 60, 90].map(days => days * 86_400_000);
+const retryInterval = 20 * 60_000;
+const chronological = (a, b) => a.at - b.at || a.id.localeCompare(b.id);
+
+function removedBefore(attempt, removedThrough) {
+  const key = attempt.question.key;
+  const cutoff = Object.hasOwn(removedThrough, key) ? removedThrough[key] : undefined;
+  return Number.isFinite(cutoff) && attempt.at <= cutoff;
+}
+
+export function memorySchedule(attempts, removedThrough = {}, now = Date.now()) {
+  const cards = new Map();
+  const sorted = attempts.filter(attempt => attempt.selected !== null && attempt.at <= now && !removedBefore(attempt, removedThrough))
+    .sort(chronological);
+
+  for (const { question, selected, at } of sorted) {
+    const card = cards.get(question.key);
+    if (!isCorrect(question, selected)) {
+      cards.set(question.key, { question, step: 0, dueAt: card ? at + retryInterval : at });
+    } else if (card && at >= card.dueAt) {
+      // An early repeat can reinforce the answer but does not prove recall after the scheduled interval.
+      cards.set(question.key, {
+        question, step: Math.min(card.step + 1, memoryIntervals.length - 1),
+        dueAt: at + memoryIntervals[card.step],
+      });
+    }
+  }
+
+  const ordered = [...cards.values()].sort((a, b) => a.dueAt - b.dueAt);
+  return {
+    due: ordered.filter(card => card.dueAt <= now),
+    upcoming: ordered.filter(card => card.dueAt > now),
+  };
+}
+
 export function wrongQuestions(attempts, removedThrough = {}) {
   const records = new Map();
-  const sorted = [...attempts].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  const sorted = [...attempts].sort(chronological);
   for (const attempt of sorted) {
-    if (attempt.selected === null) continue;
+    if (attempt.selected === null || removedBefore(attempt, removedThrough)) continue;
     const { question } = attempt;
-    const cutoff = Object.hasOwn(removedThrough, question.key) ? removedThrough[question.key] : undefined;
-    if (Number.isFinite(cutoff) && attempt.at <= cutoff) continue;
     const record = records.get(question.key);
     if (!isCorrect(question, attempt.selected)) {
       records.set(question.key, { attempt, misses: (record?.misses ?? 0) + 1, resolved: false });

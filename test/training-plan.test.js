@@ -3,7 +3,7 @@ import test from "node:test";
 import { parseBackup, serializeBackup, summarize, validAttempt, wrongQuestions } from "../learning.js";
 import { calculationQuestion } from "../calculation.js";
 import { generateQuestion } from "../questions.js";
-import { dailyRecommendation, entryOutcome, planQuestions, roundEntries, skillProgress,
+import { dailyRecommendation, entryOutcome, planQuestions, roundEntries, skillDrill, skillProgress, splitPracticeAttempts,
   trainingLengths, trainingLevels } from "../training-plan.js";
 
 test("每日与限时题组覆盖四个模块，题目唯一且每一题可判分和备份", () => {
@@ -62,4 +62,25 @@ test("交卷保留跳过、未答、错答和标记，用时和未答项可还�
   assert.equal(wrongQuestions(entries).length, 1);
   assert.equal(summarize(entries).total, 2);
   assert.ok(entries.every(validAttempt));
+});
+
+
+test("复练保留自己的正确率，首次作答决定薄弱项，新题检测避开已遇到的题", () => {
+  const first = calculationQuestion("calc", "times21");
+  const sample = [
+    { id: "retry", at: 2, question: first, selected: first.answer, elapsed: 1000 },
+    { id: "first", at: 1, question: first, selected: "0", elapsed: 25000 },
+    { id: "explicit-review", at: 3, question: calculationQuestion("calc", "times21"), selected: "0", elapsed: 2000, reviewed: true },
+  ];
+  assert.deepEqual(splitPracticeAttempts(sample).first.map(item => item.id), ["first"]);
+  const stats = skillProgress(sample).find(item => item.key === "multiply");
+  assert.equal(stats.recent.accuracy, 0);
+  assert.equal(stats.review.accuracy, .5);
+  for (const [skill, mode] of [["multiply", "calc"], ["base", "fill"], ["toFraction", "calc"]]) {
+    const drill = skillDrill(skill, sample);
+    assert.equal(drill.mode, mode);
+    assert.equal(drill.questions.length, 5);
+    assert.equal(new Set(drill.questions.map(item => item.key)).size, 5);
+    assert.ok(drill.questions.every(item => !sample.some(entry => entry.question.key === item.key)));
+  }
 });

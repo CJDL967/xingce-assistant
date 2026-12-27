@@ -1,3 +1,4 @@
+import { openDraftSlot } from "./draft-storage.js";
 import { normalizeAnswer } from "./calculation.js";
 import { practiceRuns, storeAttempts } from "./learning.js";
 import { formatMathText } from "./math-notation.js";
@@ -22,9 +23,9 @@ function validDraft(round) {
     typeof round.id === "string";
 }
 
-function readDrafts() {
+function readDrafts(raw) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(storageKey));
+    const saved = JSON.parse(raw);
     if (saved?.version === 1 && validDraft(saved.round)) return { [saved.round.mode]: saved.round };
     if (saved?.version === 2) {
       return Object.fromEntries(Object.keys(trainingModes)
@@ -35,13 +36,18 @@ function readDrafts() {
   return {};
 }
 
-export function createTrainingPlan({ view, escape, time, icon, heading, openModal, material, notify, render, attempts, changed }) {
-  const drafts = readDrafts();
+export function createTrainingPlan({ view, escape, time, icon, heading, openModal, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed }) {
+  const slot = openDraftSlot(storageKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
+  const drafts = readDrafts(slot.read());
   let round;
   let active = false;
   let opened = 0;
   const saving = new Set();
   let ticker;
+  let pending;
+  let answerTimer;
+  const moreSettings = new Set();
+  let replacement;
   const pendingResults = {};
   const settings = { daily: { minutes: 10, level: "normal" }, mixed: { minutes: 5, level: "normal" } };
   const format = text => formatMathText(text, escape);
@@ -51,8 +57,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   };
 
   function checkpoint() {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({ version: 2, drafts })); }
-    catch { /* Keep the active run in memory when session storage is unavailable. */ }
+    slot.write(JSON.stringify({ version: 2, drafts }));
   }
 
   function capture(at = Date.now()) {
@@ -78,16 +83,19 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
           <ul>${focus.map(item => `<li><strong>${escape(item.name)}</strong><span>${escape(item.reason)}</span></li>`).join("")}</ul>
         </div>` : ""}
         <form class="plan-config" data-plan-form data-mode="${mode}">
+          <details class="practice-more"${moreSettings.has(mode) ? " open" : ""}><summary>更多设置 <span class="practice-more-value">${current.minutes} 分钟 · ${trainingLengths[current.minutes]} 题</span></summary><div class="plan-settings-fields">
           <label class="field"><span>${daily ? "可用时间" : "限时"}</span>
             <select name="minutes">${Object.entries(trainingLengths).map(([value, amount]) =>
               `<option value="${value}" ${Number(value) === current.minutes ? "selected" : ""}>${value} 分钟 · ${amount} 题</option>`).join("")}</select></label>
           ${daily ? "" : `<label class="field"><span>难度</span><select name="level">
             ${Object.entries(trainingLevels).map(([value, label]) =>
               `<option value="${value}" ${value === current.level ? "selected" : ""}>${label}</option>`).join("")}</select></label>`}
-          <div class="action-row">
+          </div></details>
+          <div class="config-actions glass"><div class="action-row">
             ${underway ? `<a class="primary" href="#plan-run/${mode}">${underway.finished === undefined ? "继续本组" : "查看交卷状态"}</a>` : ""}
             <button class="${underway ? "secondary" : "primary"}" type="submit">${underway ? "开始新一组" : "开始训练"} ${icon("arrow")}</button>
-          </div>
+            ${button("preset-save", "保存预设")}
+          </div></div>
         </form>
       </section>
       <section class="surface plan-panel" aria-labelledby="plan-history">
@@ -125,24 +133,26 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     const item = items[index];
     const filled = items.filter(state => state.answer !== undefined).length;
     const numeric = question.input === "numeric";
+    const draftAnswer = pending?.value ?? item.draft ?? item.answer;
+    const locked = pending ? " disabled" : "";
     const digits = [1, 2, 3, 4, 5, 6, 7, 8, 9, "±", 0, ".", "清空", "⌫"];
     const controls = numeric ? `<input id="plan-answer" class="numeric-answer" type="text" inputmode="none" autocomplete="off"
-      aria-label="输入答案" enterkeyhint="done" maxlength="20" value="${escape(item.draft ?? item.answer ?? "")}" placeholder="输入答案">
+      aria-label="输入答案" enterkeyhint="done" maxlength="20" value="${escape(draftAnswer ?? "")}" placeholder="输入答案"${pending ? " readonly" : ""}>
       <div class="plan-keypad" aria-label="数字键盘" role="group">${digits.map(key =>
-        button("digit", String(key), "number-key", `data-value="${key}"${key === "⌫" ? ' aria-label="退格"' : ""}`)).join("")}</div>` :
+        button("digit", String(key), "number-key", `data-value="${key}"${key === "⌫" ? ' aria-label="退格"' : ""}${locked}`)).join("")}</div>` :
       `<div class="answers" aria-label="答案选项" role="group">${question.options.map((choice, position) =>
         button("select", `<span class="answer-key">${"ABCD"[position]}</span><strong>${format(choice)}</strong>`,
-          `answer${choice === item.answer ? " selected" : ""}`, `data-value="${position}" aria-pressed="${choice === item.answer}"`)).join("")}</div>`;
+          `answer${choice === draftAnswer ? " selected" : ""}`, `data-value="${position}" aria-pressed="${choice === draftAnswer}"${locked}`)).join("")}</div>`;
     const last = index === questions.length - 1;
     const confirmed = item.answer !== undefined && (item.draft ?? item.answer) === item.answer;
-    const advance = numeric && !confirmed ? button("save", "确定", "primary plan-primary") :
+    const advance = pending ? button("undo", "撤销作答", "secondary plan-primary") : numeric && !confirmed ? button("save", "确定", "primary plan-primary") :
       button("next", last && confirmed ? "已作答" : "下一题", "primary plan-primary", !confirmed || last ? "disabled" : "");
     return `<div class="training fit-training thumb-training plan-training">
       <header class="glass training-toolbar">
         <a class="tool-button" href="#${mode}">${icon("left")} ${mode === "mixed" ? "返回" : "暂停"}</a>
         <div class="training-title"><strong class="sr-only">${trainingModes[mode]}</strong><span>第 ${index + 1}/${questions.length} 题 · 已答 ${filled}</span>
           ${deadline === undefined ? "" : `<span class="run-timer" id="plan-clock" aria-label="剩余时间">${summaryTime(deadline - Date.now())}</span>`}</div>
-        ${button("finish", "交卷", "tool-button plan-turn-in", 'aria-haspopup="dialog"')}
+        ${button("finish", "交卷", "tool-button plan-turn-in", `aria-haspopup="dialog"${locked}`)}
       </header>
       <section class="surface fit-stage drill">
         <div class="round-reading" role="region" aria-label="题目" tabindex="0">
@@ -154,12 +164,12 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
         <div class="answer-dock plan-dock">
           ${controls}<p role="alert" class="form-error" id="plan-error"></p>
           <div class="plan-actions">
-            ${button("previous", "上一题", "secondary", index === 0 ? "disabled" : "")}
-            ${button("skip", "跳过", "secondary", item.answer !== undefined ? "disabled" : "")}
-            ${button("mark", "标记", "secondary", `aria-pressed="${item.marked}"`)}
-            ${button("sheet", "答题卡")}
+            ${button("previous", "上一题", "secondary", index === 0 || pending ? "disabled" : "")}
+            ${button("skip", "跳过", "secondary", item.answer !== undefined || pending ? "disabled" : "")}
+            ${button("mark", "标记", "secondary", `aria-pressed="${item.marked}"${locked}`)}
+            ${button("sheet", "答题卡", "secondary", locked)}
           </div>
-          ${advance}
+          ${pending ? '<span class="sr-only" role="status">作答待确认</span>' : ""}${advance}
         </div>
       </section></div>`;
   }
@@ -170,6 +180,10 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     const run = practiceRuns(attempts()).find(run => run.id === decoded && Object.hasOwn(trainingModes, run.mode)) ??
       Object.values(pendingResults).find(item => item.id === decoded);
     if (!run) return heading("练习结果", "正在读取记录，或该组记录已不存在。", "home");
+    const minutes = Number(run.settings.split(" ")[0]);
+    const level = run.mode === "daily" ? "normal" : Object.keys(trainingLevels)
+      .find(key => run.settings.endsWith(` · ${trainingLevels[key]}`));
+    const canRepeat = Object.hasOwn(trainingLengths, minutes) && Object.hasOwn(trainingLevels, level);
     const counts = { correct: 0, wrong: 0, skipped: 0, unanswered: 0 };
     for (const entry of run.entries) counts[entryOutcome(entry)]++;
     const labels = { ...outcomes, unanswered: run.expired ? "没来得及做" : "未作答" };
@@ -186,11 +200,13 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
         <dl class="plan-results">${Object.entries(summaryLabels).map(([key, label]) =>
           `<div class="outcome-${key}"><dt>${label}</dt><dd>${counts[key]}</dd></div>`).join("")}</dl>
       </section>
+      ${reviewActions(run.entries, run.id)}
       <section class="surface plan-panel"><h2>逐题复盘</h2>
         <div class="plan-review-toolbar">
           <label class="field"><span>筛选结果</span><select data-plan-review="filter">
             <option value="">全部题目</option><option value="wrong">只看错题</option>
             <option value="skipped">只看跳过</option><option value="unanswered">只看未作答</option>
+            <option value="marked">只看标记</option>
           </select></label>
           <label class="field"><span>排序</span><select data-plan-review="order">
             <option value="position">按题号</option><option value="elapsed">耗时从长到短</option>
@@ -199,7 +215,8 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
         ${run.entries.map(entry => {
           const state = entryOutcome(entry);
           const question = entry.question;
-          return `<li data-outcome="${state}" data-elapsed="${entry.elapsed}" data-position="${entry.run.position}"><details>
+          const range = answerRangeText(question);
+          return `<li data-outcome="${state}" data-marked="${entry.run.marked === true}" data-elapsed="${entry.elapsed}" data-position="${entry.run.position}"><details>
             <summary><span class="plan-review-topic"><span class="plan-review-number">${entry.run.position}</span>
               <span>${escape(questionType(question))}${entry.run.marked ? ' <small class="plan-review-mark">已标记</small>' : ""}</span></span>
             <span class="plan-outcome ${state}">${labels[state]}</span>
@@ -208,10 +225,13 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
             <div class="plan-review-body">${material(question.data)}<p>${format(question.prompt)}</p>
               ${question.options ? `<p class="muted">选项 ${question.options.map(format).join("、")}</p>` : ""}
               <dl class="plan-answer-pair"><div><dt>你的答案</dt><dd>${entry.selected === null ? "—" : format(entry.selected)}</dd></div>
-                <div><dt>正确答案</dt><dd>${format(question.answer)}</dd></div></dl>
+                <div><dt>${range ? "标准答案" : "正确答案"}</dt><dd>${format(question.answer)}</dd></div>
+                ${range ? `<div class="answer-range"><dt>可接受范围</dt><dd>${range}</dd></div>` : ""}</dl>
               <p>${format(question.explanation)}</p></div></details></li>`;
         }).join("")}
-      </ol></section>`;
+      </ol></section>
+      ${canRepeat ? `<div class="config-actions glass"><div class="action-row">${button("repeat", "再练同类题", "primary",
+        `data-mode="${run.mode}" data-minutes="${minutes}" data-level="${level}"`)}</div></div>` : ""}`;
   }
 
   function monitor() {
@@ -232,7 +252,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   }
 
   function resumeTiming() {
-    if (active && round && round.finished === undefined && !document.hidden && !view.querySelector("dialog[open]")) opened = Date.now();
+    if (active && round && !pending && round.finished === undefined && !document.hidden && !view.querySelector("dialog[open]")) opened = Date.now();
   }
 
   function finishQuestion(move = true) {
@@ -251,15 +271,37 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   }
 
   function saveAnswer(value) {
-    const item = round.items[round.index];
+    if (pending) return;
+    capture();
+    const state = round;
+    pending = { state, value };
+    render();
+    view.querySelector(".round-reading h1")?.focus({ preventScroll: true });
+    answerTimer = setTimeout(() => {
+      if (!pending || pending.state !== state || round !== state) return;
+      if (state.deadline !== undefined && Date.now() >= state.deadline) return settle(true, state);
+      commitPending();
+      finishQuestion();
+    }, 1500);
+  }
+
+  function commitPending() {
+    const { state, value } = pending;
+    const item = state.items[state.index];
     item.answer = value;
     item.draft = value;
     item.skipped = false;
-    finishQuestion();
+    clearPending();
+  }
+
+  function clearPending() {
+    clearTimeout(answerTimer);
+    pending = undefined;
   }
 
   async function settle(expired = false, state = round) {
     if (!state || saving.has(state.id)) return;
+    if (pending?.state === state) commitPending();
     if (state.finished === undefined) {
       const now = Date.now();
       if (round === state) capture(now);
@@ -291,11 +333,16 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
 
   function sheet() {
     capture();
+    const remaining = round.items.filter(item => item.answer === undefined).length;
+    const marked = round.items.filter(item => item.marked).length;
     const modal = openModal("plan-sheet", "答题卡",
-      `<div class="plan-sheet">${round.items.map((item, index) => {
+      `<div class="action-row">
+        ${button("next-unanswered", `下一道未答 · ${remaining}`, "primary", remaining ? "" : "disabled")}
+        ${button("marked-only", `只看标记 · ${marked}`, "secondary", `aria-pressed="false"${marked ? "" : " disabled"}`)}
+      </div><div class="plan-sheet">${round.items.map((item, index) => {
         const state = item.answer !== undefined ? "已答" : item.skipped ? "已跳过" : "未答";
         return button("jump", `<strong>${index + 1}</strong><small>${state}${item.marked ? " · 标记" : ""}</small>`,
-          item.answer !== undefined ? "primary" : "secondary", `data-value="${index}"${index === round.index ? ' aria-current="step"' : ""}`);
+          item.answer !== undefined ? "primary" : "secondary", `data-value="${index}" data-marked="${item.marked}"${index === round.index ? ' aria-current="step"' : ""}`);
       }).join("")}</div>`);
     modal.addEventListener("close", resumeTiming, { once: true });
   }
@@ -303,7 +350,7 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   function confirmFinish() {
     capture();
     const count = round.items.filter(item => item.answer !== undefined).length;
-    const modal = openModal("plan-confirm", "交卷并查看结果？", `<p>已答 ${count}/${round.questions.length} 题。</p><div class="action-row">
+    const modal = openModal("plan-confirm", "交卷并查看结果？", `<p>已答 ${count} 题，剩余 ${round.questions.length - count} 题未答（含跳过）。</p><div class="action-row">
       ${button("close", "继续答题")}${button("submit", "确认交卷", "primary")}</div>`);
     modal.addEventListener("close", resumeTiming, { once: true });
   }
@@ -316,20 +363,33 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
       const items = [...list.children].sort((a, b) =>
         (byTime ? Number(b.dataset.elapsed) - Number(a.dataset.elapsed) : 0) ||
         Number(a.dataset.position) - Number(b.dataset.position));
-      for (const item of items) item.hidden = Boolean(filter && item.dataset.outcome !== filter);
+      for (const item of items) item.hidden = filter === "marked" ? item.dataset.marked !== "true" : Boolean(filter && item.dataset.outcome !== filter);
       list.append(...items);
       view.querySelector(".plan-review-empty").hidden = items.some(item => !item.hidden);
       return;
     }
     const form = event.target.closest("[data-plan-form]");
     if (!form) return;
-    settings[form.dataset.mode] = { minutes: Number(form.elements.minutes.value), level: form.elements.level?.value ?? "normal" };
+    if (form.querySelector(".practice-more").open) moreSettings.add(form.dataset.mode);
+    const minutes = Number(form.elements.minutes.value);
+    settings[form.dataset.mode] = { minutes, level: form.elements.level?.value ?? "normal" };
+    form.querySelector(".practice-more-value").textContent = `${minutes} 分钟 · ${trainingLengths[minutes]} 题`;
   });
 
-  function requestStart(mode) {
-    const { minutes, level } = settings[mode];
+  view.addEventListener("toggle", event => {
+    const form = event.target.closest("[data-plan-form]");
+    if (!form || !event.target.isConnected || !event.target.matches(".practice-more")) return;
+    if (event.target.open) moreSettings.add(form.dataset.mode);
+    else moreSettings.delete(form.dataset.mode);
+  }, true);
+
+  function requestStart(mode, options = settings[mode]) {
+    if (!Object.hasOwn(trainingModes, mode) || !Object.hasOwn(trainingLengths, options?.minutes) ||
+        !Object.hasOwn(trainingLevels, options?.level)) return notify("无法打开这个练习预设。");
+    const { minutes, level } = options;
     const underway = drafts[mode];
     if (!underway) return start(mode, minutes, level);
+    replacement = { minutes, level };
     const modal = openModal("plan-replace", "开始新的一组？", `<p>当前未完成的练习会被替换。</p><div class="action-row">
       ${button("close", "取消")}${button("new", "开始训练", "primary", `data-value="${mode}"`)}</div>`);
     if (saving.has(underway.id)) modal.querySelector('[data-plan-action="new"]').disabled = true;
@@ -366,21 +426,55 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     const control = event.target.closest("[data-plan-action]");
     if (!control) return;
     const { planAction, value } = control.dataset;
+    if (planAction === "repeat") return requestStart(control.dataset.mode,
+      { minutes: Number(control.dataset.minutes), level: control.dataset.level });
+    if (planAction === "preset-save") {
+      const mode = control.closest("[data-plan-form]").dataset.mode;
+      const { minutes, level } = settings[mode];
+      return savePreset(`${trainingModes[mode]} · ${minutes} 分钟${mode === "mixed" ? ` · ${trainingLevels[level]}` : ""}`,
+        { mode, minutes, level });
+    }
     if (planAction === "daily-start") return requestStart("daily");
     if (planAction === "close") return control.closest("dialog").close();
     if (planAction === "new") {
       if (saving.has(drafts[value]?.id)) return;
       control.closest("dialog").close();
-      return start(value, settings[value].minutes, settings[value].level);
+      return start(value, replacement.minutes, replacement.level);
     }
     if (!active || !round || saving.has(round.id)) return;
     if (round.finished !== undefined && planAction !== "retry") return;
     if (round.finished === undefined && round.deadline !== undefined && Date.now() >= round.deadline) return settle(true);
+    if (pending) {
+      if (planAction !== "undo") return;
+      clearPending();
+      render();
+      resumeTiming();
+      (view.querySelector("#plan-answer") ?? view.querySelector('[data-plan-action="select"]'))?.focus({ preventScroll: true });
+      return;
+    }
     const item = round.items[round.index];
     const question = round.questions[round.index];
     if (planAction === "retry" || planAction === "submit") return settle();
     if (planAction === "finish") return confirmFinish();
     if (planAction === "sheet") return sheet();
+    if (planAction === "marked-only") {
+      const enabled = control.getAttribute("aria-pressed") !== "true";
+      control.setAttribute("aria-pressed", String(enabled));
+      for (const tile of control.closest("dialog").querySelectorAll("[data-marked]")) {
+        tile.hidden = enabled && tile.dataset.marked !== "true";
+      }
+      return;
+    }
+    if (planAction === "next-unanswered") {
+      const length = round.items.length;
+      for (let offset = 1; offset <= length; offset++) {
+        const index = (round.index + offset) % length;
+        if (round.items[index].answer !== undefined) continue;
+        control.closest("dialog").close();
+        return jump(index);
+      }
+      return;
+    }
     if (planAction === "jump") {
       control.closest("dialog").close();
       return jump(Number(value));
@@ -430,13 +524,15 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
   watchDeadline();
 
   return {
+    startPreset: recipe => requestStart(recipe.mode, recipe),
     pendingRounds: () => Object.values(drafts).map(state => ({
       href: `#plan-run/${state.mode}`, title: trainingModes[state.mode],
       amount: state.questions.length, answered: state.items.filter(item => item.answer !== undefined).length,
-      submitted: state.finished !== undefined,
+      submitted: state.finished !== undefined, deadline: state.finished === undefined ? state.deadline : undefined,
     })),
     leave(next, key) {
       if (!active || next === "plan-run" && (!key || key === round?.mode)) return;
+      clearPending();
       capture();
       active = false;
       round = undefined;
@@ -454,15 +550,16 @@ export function createTrainingPlan({ view, escape, time, icon, heading, openModa
     },
     progress() {
       return `<section class="surface stats-panel plan-stats"><h2 class="panel-title">${icon("target")}计算题型进步</h2>
-        <p class="muted">各题型最近 10 道与此前 10 道比较。少于 3 题时先积累样本。</p>
+        <p class="muted">新题按首次作答比较最近 10 道和此前 10 道。复练正确率单独计算。</p>
         <div class="table-wrap"><table class="topic-stats"><thead><tr>
-          <th scope="col">题型</th><th scope="col">样本</th><th scope="col">正确率</th><th scope="col">平均用时</th><th scope="col">建议</th>
-        </tr></thead><tbody>${skillProgress(attempts()).map(({ name, target, recent, previous, reason }) => {
+          <th scope="col">题型</th><th scope="col">样本</th><th scope="col">正确率</th><th scope="col">平均用时</th><th scope="col">复练正确率</th><th scope="col">建议</th>
+        </tr></thead><tbody>${skillProgress(attempts()).map(({ key, name, target, recent, previous, review, reason }) => {
           const compare = recent.total >= 3 && previous.total >= 3;
           return `<tr><th scope="row">${escape(name)}</th><td>${recent.total}</td>
             <td>${accuracy(recent.accuracy)}${compare ? `<small>前组 ${accuracy(previous.accuracy)}</small>` : ""}</td>
             <td>${time(recent.average)}<small>${compare ? `前组 ${time(previous.average)} · ` : ""}练习参考 ${target} 秒</small></td>
-            <td>${escape(reason)}</td></tr>`;
+            <td>${accuracy(review.accuracy)}${review.total ? `<small>${review.total} 题</small>` : ""}</td>
+            <td>${escape(reason)}<button class="quiet" type="button" data-action="start-skill" data-value="${key}">测新题</button></td></tr>`;
         }).join("")}</tbody></table></div>
       </section>`;
     },

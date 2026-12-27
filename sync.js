@@ -1,3 +1,4 @@
+import { acceptCloudPreset, presetSyncRows } from "./preset-storage.js";
 import { readActivities, storeActivities, validActivity } from "./activities.js";
 import { mergeCloudAttempts, readAttempts, validAttempt } from "./learning.js";
 import { acceptCloudPreference, localSyncPreferences } from "./sync-preferences.js";
@@ -320,9 +321,9 @@ export function createCloudSync(project, onStatus, onMerge) {
       ...activities.map(body => ({ kind: "activity", id: body.id, body })),
       ...removed.map(id => ({ kind: "attempt", id, body: null })),
     ].filter(row => !known.has(recordKey(row)));
-    for (const row of localSyncPreferences()) {
+    for (const row of [...localSyncPreferences(), ...presetSyncRows()]) {
       const last = preferences.get(row.id);
-      if (last !== JSON.stringify(row.body)) changes.push({ ...row, seed: last === undefined });
+      if (last !== JSON.stringify(row.body)) changes.push({ ...row, seed: row.seed ?? (last === undefined) });
     }
     return changes;
   }
@@ -352,10 +353,10 @@ export function createCloudSync(project, onStatus, onMerge) {
     const accountKey = `progress:${origin}:${session.user.id}`;
     const checkpoint = await syncState(accountKey);
     // Replay records that an older client may have skipped before it supported their format.
-    let cursor = checkpoint?.recordFormat === 4 ? checkpoint.cursor : 0;
+    let cursor = checkpoint?.recordFormat === 5 ? checkpoint.cursor : 0;
     const known = new Set(checkpoint?.known);
     const preferences = new Map(checkpoint?.preferences);
-    const saveProgress = () => saveSyncState(accountKey, { recordFormat: 4, cursor, known: [...known], preferences: [...preferences] });
+    const saveProgress = () => saveSyncState(accountKey, { recordFormat: 5, cursor, known: [...known], preferences: [...preferences] });
     let merged = false;
 
     try {
@@ -373,7 +374,8 @@ export function createCloudSync(project, onStatus, onMerge) {
           else if (row.kind === "attempt" && row.body?.id === row.id && validAttempt(row.body)) attempts.push(row.body);
           else if (row.kind === "activity" && row.body?.id === row.id && validActivity(row.body)) activities.push(row.body);
           else if (row.kind === "preference") {
-            if (acceptCloudPreference(row.id, row.body, preferences.get(row.id))) {
+            const accept = row.id.startsWith("preset.") ? acceptCloudPreset : acceptCloudPreference;
+            if (accept(row.id, row.body, preferences.get(row.id))) {
               preferences.set(row.id, JSON.stringify(row.body));
               merged = true;
             }
@@ -426,7 +428,9 @@ export function createCloudSync(project, onStatus, onMerge) {
       if (!active(expected) || usageRequestedAt !== now) return;
       if (!Number.isSafeInteger(usage?.used_bytes) || usage.used_bytes < 0 ||
           !Number.isSafeInteger(usage?.limit_bytes) || usage.limit_bytes <= 0) throw new Error("Invalid database usage");
-      databaseUsage = { used: usage.used_bytes, limit: usage.limit_bytes, at: Date.now() };
+      const syncTable = Number.isSafeInteger(usage.sync_table_bytes) && usage.sync_table_bytes >= 0 &&
+        usage.sync_table_bytes <= usage.used_bytes ? usage.sync_table_bytes : undefined;
+      databaseUsage = { used: usage.used_bytes, limit: usage.limit_bytes, syncTable, at: Date.now() };
     } catch {
       if (!active(expected) || usageRequestedAt !== now) return;
       databaseUsage ??= null;
@@ -448,9 +452,16 @@ export function createCloudSync(project, onStatus, onMerge) {
       retry = 5000;
     } catch (error) {
       failed = true;
-      if (active(expected)) report(!navigator.onLine ? "离线练习已保存在本机，联网后会补传。" :
-        error.code === "PGRST205" || error.code === "PGRST202" ? "云端同步表尚未配置，本机记录继续保留。" :
-          "同步暂未完成，本机记录继续保留，稍后自动重试。");
+      const quotaBlocked = error.status === 402;
+      const readOnly = error.code === "25006";
+      if (quotaBlocked || readOnly) retry = 120000;
+      if (active(expected)) {
+        if (!navigator.onLine) report("离线练习已保存在本机，联网后会补传。");
+        else if (quotaBlocked) report("云端额度受限，学习记录已留在本机。额度恢复后会继续同步。");
+        else if (readOnly) report("云端处于只读状态，学习记录已留在本机。恢复写入后会继续同步。");
+        else if (error.code === "PGRST205" || error.code === "PGRST202") report("云端同步表尚未配置，本机记录继续保留。");
+        else report("同步暂未完成，本机记录继续保留，稍后自动重试。");
+      }
     } finally {
       running = false;
       report();

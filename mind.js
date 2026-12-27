@@ -75,7 +75,7 @@ function savedCustom() {
   return {};
 }
 
-export function createMind({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, notify, render }) {
+export function createMind({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, notify, render, savePreset }) {
   let active;
   let page;
   let tick;
@@ -121,7 +121,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
   function customForm(game) {
     const fields = mindFields[game];
     const values = checkMindSettings(game, custom[game]).values ?? checkMindSettings(game).values;
-    return `<details class="mind-custom"><summary>自定义训练</summary>
+    return `<details class="mind-custom practice-more"><summary>更多设置</summary>
       <form data-mind-custom novalidate>
         <div class="mind-config-fields">${Object.entries(fields).map(([name, field]) => `<label class="field"><span>${field.label}</span>
           ${field.options ? `<select name="${name}">${Object.entries(field.options).map(([key, label]) =>
@@ -129,7 +129,7 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
             `<input type="number" name="${name}" min="${field.min}" max="${field.max}" step="${field.step}" inputmode="numeric" value="${values[name]}" required>`}
           </label>`).join("")}</div>
         <p class="form-error" role="alert"></p>
-        <div class="action-row">${btn("custom-reset", "恢复默认")}
+        <div class="action-row">${btn("custom-reset", "恢复默认")}${btn("save-preset", "保存预设")}
           <button class="primary" type="submit">开始自定义训练</button></div>
       </form></details>`;
   }
@@ -390,17 +390,18 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     const body = ["schulte", "rolling", "memory"].includes(game) ? numberedGrid(s) : game === "guess" ? guessView(s) :
       game === "sudoku" ? sudokuBoard(s) : game === "twentyfour" ? twentyFourView(s) : s.back ? backView(s) : quizView(s);
     const result = s.done ? `<div class="feedback ${s.passed ? "success" : ""}" role="status"><strong>${resultText(s)}</strong></div>
-      <div class="action-row">${btn("again", "再来一次", "primary")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>` : "";
+      <div class="action-row">${btn("again", "再练同类题", "primary")}${btn("save-preset", "保存预设")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>` : "";
+    const undo = s.pending ? `<div class="action-row">${btn("undo", "撤销作答", "secondary")}</div>` : "";
     const status = s.feedback && !s.done ? `<p class="mind-feedback" role="status">${escape(s.feedback)}</p>` : "";
     const tools = s.done ? "" : `<div class="action-row">${["schulte", "rolling", "memory"].includes(game) ? btn("restart", "重新训练") : ""}
       ${quizGames.includes(game) && s.feedback !== undefined && game !== "stroop" && !sequenceGames.includes(game) ? btn("quiz-next", "继续", "primary") : ""}
-      ${game !== "guess" ? btn("end", "结束训练") : ""}</div>`;
+      ${game !== "guess" ? btn("end", "结束训练", "secondary", s.pending ? "disabled" : "") : ""}</div>`;
     return `<div class="training migrated-training mind-training${game === "guess" || sequenceGames.includes(game) ? " mind-number-training" : ""}${s.back ? " nback-training" : ""}"><header class="training-toolbar glass">
       <a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>
       <div class="training-title"><h1 tabindex="-1">${mindNames[game]}</h1>${modeLabel(game, s.mode, s.settings) ? `<span>${modeLabel(game, s.mode, s.settings)}</span>` : ""}</div>
       ${btn("rules", "玩法", "tool-button focus-toggle", 'aria-haspopup="dialog"')}
       </header>
-      <section class="surface drill">${scoreboard(s)}${body}${status}
+      <section class="surface drill">${scoreboard(s)}${body}${status}${undo}
       ${s.locked && !s.done && game === "twentyfour" ? `<div class="action-row compact-continue">${btn("next-24", "下一题", "primary")}</div>` : ""}
       ${result}${tools}${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}</section></div>`;
   }
@@ -514,14 +515,31 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     else if (s.game === "span") correct = value === q.answer;
     else if (s.game === "stroop") correct = (value === "yes") === (q.answer === q.word);
     else correct = q.options[Number(value)] === q.answer;
+    if (s.game === "stroop") {
+      s.pending = true;
+      s.feedback = "作答待确认";
+      render();
+      view.querySelector('[data-mind="undo"]')?.focus({ preventScroll: true });
+      advance = setTimeout(() => {
+        if (active !== s || s.done) return;
+        s.pending = false;
+        commitQuiz(s, correct);
+        render();
+        advance = setTimeout(() => { if (active === s && !s.done) quizNext(); }, 650);
+      }, 1500);
+      return;
+    }
+    commitQuiz(s, correct);
+    render();
+  }
+
+  function commitQuiz(s, correct) {
+    const q = s.question;
     s.progress++;
     s.score += Number(correct);
     s.streak = correct ? s.streak + 1 : 0;
     s.feedback = correct ? "回答正确" : sequenceGames.includes(s.game) ? `回答错误，正确答案 ${q.answer}` : "回答错误";
-    render();
-    if (s.game === "stroop") advance = setTimeout(() => {
-      if (active === s && !s.done) quizNext();
-    }, 650);
+
   }
 
   function quizNext() {
@@ -677,6 +695,29 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
     const s = active;
     switch (action) {
       case "launch": start(game, mode, true); break;
+      case "save-preset": {
+        const form = button.closest("[data-mind-custom]");
+        const { values, error, key } = checkMindSettings(game, form ? Object.fromEntries(new FormData(form)) : s?.settings);
+        if (error) {
+          form.querySelector(".form-error").textContent = error;
+          form.elements[key]?.focus();
+          break;
+        }
+        if (form) form.querySelector(".form-error").textContent = "";
+        const label = modeLabel(game, modeForSettings(game, values), values);
+        savePreset([mindNames[game], label, customDetails(game, values)].filter(Boolean).join(" · "),
+          { mode: "mind", game, options: values });
+        break;
+      }
+      case "undo":
+        if (s?.pending) {
+          clearTimeout(advance);
+          s.pending = false;
+          s.feedback = undefined;
+          render();
+          view.querySelector('[data-mind="quiz"]')?.focus({ preventScroll: true });
+        }
+        break;
       case "again": modal?.close(); start(s.game, s.mode, false, s.customized ? s.settings : undefined); break;
       case "custom-reset": {
         const form = button.closest("[data-mind-custom]");
@@ -745,6 +786,10 @@ export function createMind({ view, escape, time, icon, heading, emptyState, rule
   });
 
   return {
+    startPreset({ game, options }) {
+      if (Object.hasOwn(mindNames, game) && checkMindSettings(game, options).values) start(game, undefined, true, options);
+      else notify("无法打开这个练习预设。");
+    },
     refresh,
     render(nextPage, game) {
       if (nextPage !== "mind-run") {

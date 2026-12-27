@@ -1,9 +1,11 @@
+import { openDraftSlot } from "./draft-storage.js";
 import { reasoningSet, reasoningTypes, shuffle } from "./reasoning.js";
 import { storeAttempts, summarize } from "./learning.js";
 import { formatMathText } from "./math-notation.js";
 
 export const reasoningPages = ["reasoning", "reasoning-run", "reasoning-result"];
 const key = `xingce:preferences:${new URL("./", import.meta.url).pathname}`;
+const draftKey = `xingce:reasoning-draft:${new URL("./", import.meta.url).pathname}`;
 const layouts = { forward: "正序", reverse: "倒序", shuffle: "乱序" };
 const letters = ["A", "B", "C", "D"];
 const btn = (action, label, classes = "secondary", attrs = "") =>
@@ -29,28 +31,59 @@ function storePrefs(values) {
   } catch { /* Training also works without saved preferences. */ }
 }
 
-export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, changed }) {
+export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, savePreset, reviewActions, changed }) {
   const notation = text => formatMathText(text, escape);
   const pref = getPrefs();
+  const slot = openDraftSlot(draftKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
   let session;
+  try {
+    const saved = JSON.parse(slot.read());
+    if (saved?.version === 1 && typeof saved.session?.id === "string" && saved.session.questions?.length === 10 &&
+        saved.session.questions[saved.session.index] && Array.isArray(saved.session.entries)) session = saved.session;
+  } catch { /* A missing draft leaves reasoning ready for a new group. */ }
+  let replacement;
   let current;
   let dialog;
   let points = [];
-  let resumeSelection;
+  let moreOpen = false;
   const stats = () => summarize(attempts().filter(entry => entry.run?.mode === "reasoning" && entry.at > pref.resetAt));
   const controls = () => `<div class="action-row">${btn("select-all", "全选", "quiet")}${btn("select-none", "取消全选", "quiet")}</div>`;
   const inkPad = () => '<div class="ink-area reason-ink"><canvas width="720" height="210" aria-label="演算草稿"></canvas>' +
     btn("ink-clear", "清除笔迹") + "</div>";
+
+  function elapsed() {
+    return (session.active ?? 0) + (session.tick == null ? 0 : performance.now() - session.tick);
+  }
+
+  function checkpoint() {
+    if (!session) return;
+    slot.write(JSON.stringify({ version: 1, session: { ...session, active: elapsed(), tick: null, saving: false } }));
+  }
+
+  function pause() {
+    if (current !== "reasoning-run" || !session) return;
+    session.active = elapsed();
+    session.tick = null;
+    checkpoint();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pause();
+    else if (current === "reasoning-run" && session && session.tick == null && !session.entries[session.index]) session.tick = performance.now();
+  });
+  window.addEventListener("pagehide", pause);
 
   function config() {
     return `${heading("数字推理专项", "", "home")}
       <section class="surface config-panel"><div class="selection-heading"><h2>题型 · 10 题</h2>${controls()}</div>
       <div class="preset-grid">${Object.entries(reasoningTypes).map(([id, label]) => `<label class="reason-type">
         <input type="checkbox" data-reason-type="${id}" ${pref.selected.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
-      <div class="practice-preferences reason-preferences">${preferenceChoices("reason-layout", "键盘排列", layouts, pref.layout, "data-reason-layout")}</div>
-      <div class="practice-switches">${preferenceSwitch("reason-pen", "触控笔模式", pref.pen, "data-reason-pen")}</div>
+      <details class="practice-more"${moreOpen ? " open" : ""}><summary>更多设置</summary><div class="practice-preferences reason-preferences">${preferenceChoices("reason-layout", "键盘排列", layouts, pref.layout, "data-reason-layout")}</div>
+      <div class="practice-switches">${preferenceSwitch("reason-pen", "触控笔模式", pref.pen, "data-reason-pen")}</div></details>
       ${ruleNote("题目生成和十题结算为网页规则。原端完整题库、排序与结算待核验。")}</section>
-      <div class="config-actions glass"><div class="action-row">${pref.selected.length ? btn("start", "开始练习", "primary") : ""}
+      <div class="config-actions glass"><div class="action-row">
+      ${session ? `<a class="primary" href="#reasoning-run">继续练习 ${session.entries.length}/10</a>` : ""}
+      ${pref.selected.length ? btn("start", session ? "新开一组" : "开始练习", session ? "secondary" : "primary") + btn("save-preset", "保存预设") : ""}
       <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
@@ -63,18 +96,35 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
     dialog = openModal("reason-modal-title", titleText, `<p>${escape(text)}</p><div class="action-row">${actions}</div>`);
   }
 
-  function hotkeys() {
-    if (pref.layout === "reverse") return [4, 3, 2, 1];
-    return pref.layout === "shuffle" ? shuffle([1, 2, 3, 4]) : [1, 2, 3, 4];
+  function hotkeys(layout) {
+    if (layout === "reverse") return [4, 3, 2, 1];
+    return layout === "shuffle" ? shuffle([1, 2, 3, 4]) : [1, 2, 3, 4];
   }
 
-  function launch(selected) {
+  function currentRecipe() {
+    return { mode: "reasoning", selected: [...pref.selected], layout: pref.layout, pen: pref.pen };
+  }
+
+  function launch(recipe) {
+    if (session) {
+      replacement = recipe;
+      showDialog("新开一组数字推理？", `当前已答 ${session.entries.length} / 10 题，开启新题组将替换未完成的进度。`,
+        btn("start-replacement", "新开一组", "primary") + btn("dismiss", "取消"));
+      return;
+    }
+    begin(recipe);
+  }
+
+  function begin(recipe) {
+    const selected = Array.isArray(recipe?.selected) ? recipe.selected.filter(key => Object.hasOwn(reasoningTypes, key)) : [];
+    if (!selected.length || !Object.hasOwn(layouts, recipe.layout)) return notify("无法打开这个练习预设。");
     try {
-      session = { questions: reasoningSet(selected), index: 0, id: crypto.randomUUID(), started: Date.now(), tick: performance.now(),
-        entries: [], selection: undefined, hotkeys: hotkeys(), ink: pref.pen, reveal: false, saving: false };
-      resumeSelection = [...selected];
+      session = { questions: reasoningSet(selected), index: 0, id: crypto.randomUUID(), started: Date.now(), tick: null,
+        active: 0, entries: [], selection: undefined, hotkeys: hotkeys(recipe.layout), ink: Boolean(recipe.pen), reveal: false, saving: false, recipe };
       points = [];
-      location.hash = "reasoning-run";
+      checkpoint();
+      if (location.hash === "#reasoning-run") render(true);
+      else location.hash = "reasoning-run";
     } catch (error) { notify(error.message); }
   }
 
@@ -119,13 +169,15 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
     return `${heading("练习结果", "本次数字推理 · 10 题", "reasoning")}
       <section class="surface config-panel"><dl class="summary-list"><div><dt>答对</dt><dd>${summary.correct} / 10</dd></div>
       <div><dt>总用时</dt><dd>${time(summary.elapsed)}</dd></div></dl></section>
+      ${reviewActions(items, items[0].run.id)}
       <section class="review-list">${items.map(({ question, selected, elapsed }, index) =>
         `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${index + 1} 题 · ${escape(question.variant)}</span>
         <span class="status-tag ${selected === question.answer ? "right-text" : "wrong-text"}">${selected === question.answer ? "回答正确" : "回答错误"}</span></div>
         <h2>${notation(question.prompt)}</h2><dl class="review-answers"><div><dt>你的选择</dt><dd>${notation(selected)}</dd></div>
         <div><dt>正确答案</dt><dd>${notation(question.answer)}</dd></div><div><dt>单题用时</dt><dd>${time(elapsed)}</dd></div></dl>
         <p class="muted review-explanation">${notation(question.explanation)}</p></article>`).join("")}</section>
-      <div class="config-actions glass"><div class="action-row">${(resumeSelection ?? pref.selected).length ? btn("repeat", "再练一组", "primary") : ""}
+      <div class="config-actions glass"><div class="action-row">${items[0].run.recipe || pref.selected.length ? btn("repeat",
+        items[0].run.recipe ? "再练同类题" : "按当前设置再练", "primary", `data-value="${escape(items[0].run.id)}"`) : ""}
         <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
@@ -134,14 +186,17 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
     if (!active || active.saving || active.selection === undefined || active.entries[active.index]) return;
     active.saving = true;
     const question = active.questions[active.index];
-    const entry = { id: crypto.randomUUID(), at: Date.now(), elapsed: Math.round(performance.now() - active.tick),
+    const entry = { id: `${active.id}:${active.index + 1}`, at: Date.now(), elapsed: Math.round(elapsed()),
       question, selected: question.options[active.selection], run: { id: active.id, mode: "reasoning",
-        label: resumeSelection.length === 1 ? reasoningTypes[resumeSelection[0]] : "综合训练", amount: 10, position: active.index + 1,
-        started: active.started, settings: `${layouts[pref.layout]}键盘 · ${active.ink ? "触控笔开启" : "触控笔关闭"}` } };
+        label: active.recipe.selected.length === 1 ? reasoningTypes[active.recipe.selected[0]] : "综合训练", amount: 10, position: active.index + 1,
+        started: active.started, recipe: active.recipe, settings: `${layouts[active.recipe.layout]}键盘 · ${active.ink ? "触控笔开启" : "触控笔关闭"}` } };
     try {
       await storeAttempts([entry]);
       active.entries.push(entry);
       active.answeredAt = performance.now();
+      active.active = entry.elapsed;
+      active.tick = null;
+      checkpoint();
       await changed();
     } catch {
       notify("本次作答保存失败，请重试。");
@@ -157,6 +212,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   function select(index) {
     if (!session || session.saving || session.entries[session.index]) return;
     session.selection = index;
+    checkpoint();
     render();
     view.querySelector(`[data-reason="choice"][data-value="${index}"]`)?.focus();
   }
@@ -189,6 +245,10 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
     } else if (canvas.hasPointerCapture(event.pointerId)) points.at(-1)?.push(point);
     draw();
   });
+
+  view.addEventListener("toggle", event => {
+    if (current === "reasoning" && event.target.isConnected && event.target.matches(".practice-more")) moreOpen = event.target.open;
+  }, true);
 
   view.addEventListener("change", event => {
     if (current !== "reasoning") return;
@@ -235,20 +295,41 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
         render();
         view.querySelector(`[data-reason="${action}"]`)?.focus();
         break;
-      case "start": launch(pref.selected); break;
+      case "start": launch(currentRecipe()); break;
+      case "start-replacement":
+        dialog.close();
+        begin(replacement);
+        break;
+      case "save-preset": {
+        const label = pref.selected.length === 1 ? reasoningTypes[pref.selected[0]] : `${pref.selected.length} 类题型`;
+        const detail = pref.selected.length > 1 && pref.selected.length < Object.keys(reasoningTypes).length ?
+          pref.selected.map(key => reasoningTypes[key]).join("、") : "";
+        savePreset(`数字推理 · ${label} · 10 题`, currentRecipe(), detail);
+        break;
+      }
       case "choice": select(Number(value)); draw(); break;
       case "confirm": await confirm(); draw(); break;
-      case "repeat": launch(resumeSelection ?? pref.selected); break;
+      case "repeat": {
+        const record = attempts().find(item => item.run?.id === value && item.run.mode === "reasoning");
+        launch(record?.run.recipe ?? currentRecipe());
+        break;
+      }
       case "next":
         if ((event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) &&
             performance.now() - session.answeredAt < 300) break;
-        if (session.index === 9) location.replace(`#reasoning-result/${encodeURIComponent(session.id)}`);
-        else {
+        if (session.index === 9) {
+          const id = session.id;
+          session = undefined;
+          slot.write(null);
+          location.replace(`#reasoning-result/${encodeURIComponent(id)}`);
+        } else {
           session.index++;
           session.selection = undefined;
           session.reveal = false;
-          session.hotkeys = hotkeys();
+          session.hotkeys = hotkeys(session.recipe.layout);
           session.tick = performance.now();
+          session.active = 0;
+          checkpoint();
           points = [];
           render(true);
         }
@@ -265,6 +346,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
       }
       case "pen":
         session.ink = !session.ink;
+        checkpoint();
         render();
         draw();
         view.querySelector('[data-reason="pen"]')?.focus();
@@ -286,9 +368,15 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   });
 
   return {
+    startPreset: launch,
+    pendingRound: () => session ? { href: "#reasoning-run", title: "数字推理专项", answered: session.entries.length, amount: 10 } : null,
     reloadPreferences: () => Object.assign(pref, getPrefs()),
     render(page, key) {
+      if (current !== page && page !== "reasoning-run") pause();
       current = page;
+      if (page === "reasoning-run" && session && !session.entries[session.index] && session.tick == null && !document.hidden) {
+        session.tick = performance.now();
+      }
       if (page === "reasoning") return config();
       if (page === "reasoning-run") return run();
       if (page === "reasoning-result") return result(key);

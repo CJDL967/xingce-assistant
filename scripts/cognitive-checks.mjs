@@ -26,6 +26,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await click(reason("select-none"));
   assert.equal(await js(`Boolean(document.querySelector('${reason("start")}'))`), false);
   await click('[data-reason-type="levels"]');
+  await click('.practice-more summary');
   await click('[data-reason-pen]');
   await click(reason("start"));
   await textMatch(".training-title strong", /多级数列/, "单选多级数列");
@@ -60,6 +61,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await page("reasoning");
   await exist('[data-reason-type="levels"]:checked');
   await click(reason("start"));
+  await click(reason("start-replacement"));
   await textMatch(".reason-stats", /0\/1/, "跨入口保留答题数");
   await reasonAnswer(true);
   assert.match(await contents(".reason-stats"), /1\/2.*50%/);
@@ -74,12 +76,26 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   assert.equal(await js('document.querySelectorAll(".review-card").length'), 10);
   await call("Page.reload", { ignoreCache: false });
   await until(() => js('document.querySelectorAll(".review-card").length === 10'), "刷新后回看数字推理的十题明细");
+  assert.equal(await contents(reason("repeat")), "再练同类题");
+  await click(reason("repeat"));
+  await textMatch(".training-title strong", /多级数列/, "使用历史中的单选题型重练");
+  await exist(".reason-ink canvas");
   await page("history/reasoning");
   await exist(".history-row");
   await click(".history-row a");
   await textMatch("h1", /练习详情/, "数字推理历史详情");
+  await page("history/reasoning");
+  await exist(".history-row");
+  const historyLinks = await read(".history-row");
+  assert.equal(historyLinks.length, 2);
+  await click(".history-row:last-child a");
+  await textMatch('[data-review-kind="wrong"]', /1 题/, "数字推理错题复练入口");
+  await click('[data-review-kind="wrong"]');
+  await textMatch(".training-title span", /1 \/ 1/, "启动数字推理复练队列");
+
   await page("reasoning");
   await click(reason("start"));
+  await click(reason("start-replacement"));
   await click(reason("reset"));
   await click(reason("reset-yes"));
   await textMatch(".reason-stats", /0\/0/, "单独重置显示统计");
@@ -254,9 +270,16 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     const label = await contents(".stroop-symbol");
     const color = await js('document.querySelector(".stroop-symbol").classList[1].slice(4)');
     const match = colors[label] === color;
+    if (i === 0) {
+      await runAction("quiz", match ? "no" : "yes");
+      assert.match(await contents(".mind-meta"), /0\/0/);
+      await click(mind("undo"));
+      assert.equal(await contents(".stroop-symbol"), label);
+      assert.match(await contents(".mind-meta"), /0\/0/);
+    }
     await runAction("quiz", (i === 1 ? !match : match) ? "yes" : "no");
-    if (i === 0) assert.match(await contents(".mind-meta"), /1\/1.*连续正确 1/);
-    if (i === 1) assert.match(await contents(".mind-meta"), /1\/2.*连续正确 0/);
+    if (i === 0) await textMatch(".mind-meta", /1\/1.*连续正确 1/, "确认后才计正确");
+    if (i === 1) await textMatch(".mind-meta", /1\/2.*连续正确 0/, "确认后才计错误");
   }
   await textMatch(".feedback", /9\/10/, "斯特鲁普结算");
 
@@ -355,6 +378,18 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   assert.equal(await contents(tile(rollCustom.indexOf(1))), "26");
   await advanceClock(15000);
   const customRolling = await untilEntry("rolling");
+  await page("mind/rolling");
+  await click(".mind-custom summary");
+  await input('[name="seconds"]', "30");
+  await click(mind("save-preset"));
+  await page("presets");
+  await exist(".preset-library");
+  assert.match(await contents(".preset-library"), /5×5 · 30 秒/);
+  await click("[data-preset-start]");
+  await exist(".mind-grid");
+  assert.equal(await js('document.querySelectorAll(".mind-grid [data-mind=tile]").length'), 25);
+  assert.match(await contents(".training-title"), /5×5 · 30 秒/);
+
   assert.deepEqual([customRolling.score, customRolling.elapsed, customRolling.settings], [1, 15000, { size: 5, seconds: 15 }]);
   await thawClock();
 
@@ -464,8 +499,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   assert.equal(await js('document.querySelector("[name=digits]").value'), "5");
 
   await page("reasoning");
-  await click(reason("start"));
-  await textMatch(".training-title strong", /多级数列/, "断网仍可生成数字推理");
+  await click('a[href="#reasoning-run"].primary');
+  await textMatch(".training-title strong", /多级数列/, "离线重开后保留数字推理草稿");
   await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   console.log("通过 · N 步回溯的原有流程，自定义覆盖 12 项，定时换数、限次猜数、倒序数字广度及离线保存");
 }
