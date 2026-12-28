@@ -2048,8 +2048,8 @@ main:has(.mind-active) {
   .rotation-training .rotation-match-grid { width: min(100%, 400px, max(208px, 100dvh - 300px)); }
 }
 /* Keep the exercise controls in view while the material gets the flexible space. */
-.layout:is(.focus-mode, :has(.one-table-practice)) { min-height: 100dvh; }
-html:has(.focus-mode :is(.fit-training, .mind-active), .one-table-practice) { overscroll-behavior-y: none; }
+#layout:has(#view > :is(.fit-training, .mind-active, .one-table-practice)) { min-height: 100dvh; }
+html:has(#view > :is(.fit-training, .mind-active, .one-table-practice)) { overscroll-behavior-y: none; }
 
 @media (max-width: 619px) and (min-height: 370px) and (max-height: 479px) {
   .layout.focus-mode .fit-training {

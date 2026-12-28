@@ -183,6 +183,7 @@ try {
     return rect.top >= 0 && rect.bottom <= innerHeight + 1 && window.scrollY === 0;
   })()`);
   const pageFits = () => js("document.scrollingElement.scrollHeight <= innerHeight + 1 && scrollY === 0");
+  const pageOverscroll = () => js("getComputedStyle(document.documentElement).overscrollBehaviorY");
   const box = selector => js(`(() => {
     const { x, y, width, height } = ${q(selector)}.getBoundingClientRect();
     return { x, y, width, height };
@@ -396,8 +397,21 @@ try {
   assert.equal(await js("location.hash"), "#home");
   await tap('.nav [href="#mistakes"]');
   await exist('.nav [href="#mistakes"][aria-current="page"]');
+  for (const hash of ["home", "mistakes", "stats", "settings"]) {
+    await click(`.nav [href="#${hash}"]`);
+    await exist(`.nav [href="#${hash}"][aria-current="page"]`);
+    assert.equal(await pageOverscroll(), "auto", `${hash} 保留浏览器原生滑动`);
+  }
+  await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 160, y: 415 }] });
+  for (const y of [387, 349, 305, 258, 213, 169]) {
+    await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 160, y }] });
+  }
+  await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await until(() => js("scrollY > 0"), "设置页仍可用手势向下滚动");
   await call("Emulation.setTouchEmulationEnabled", { enabled: false });
-  console.log("通过 · 手机底栏横向拖动可跨栏切换、取消复位、纵向移动不切页，仍可触屏点按");
+  console.log("通过 · 手机底栏仍可拖动切换，普通页面保留手势滚动");
+  await click('.nav [href="#home"]');
+  await exist('.nav [href="#home"][aria-current="page"]');
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await click('.nav [href="#settings"]');
   await exist('.nav [href="#settings"][aria-current="page"]');
@@ -815,6 +829,7 @@ try {
     await call("Emulation.setDeviceMetricsOverride", screen);
     assert.equal(await fitsViewport(".keypad-submit"), true);
     assert.equal(await pageFits(), true, "短视口计算题可直接提交，页面无纵向滚动");
+    assert.equal(await pageOverscroll(), "none", "只在答题时关闭整页回弹");
   }
   await call("Emulation.setDeviceMetricsOverride", landscape);
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
