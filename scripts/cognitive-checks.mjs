@@ -580,6 +580,19 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await exist(mind("quiz"));
   }
 
+  for (const metrics of [
+    { width: 1440, height: 900, mobile: false },
+    { width: 820, height: 1180, mobile: true },
+    smallPhone,
+  ]) {
+    await call("Emulation.setDeviceMetricsOverride", { deviceScaleFactor: 1, ...metrics });
+    const toolbar = await box(".rotation-training .training-toolbar");
+    const question = await box(".rotation-training .drill");
+    assert.equal(toolbar.x, question.x, `图形旋转左边缘对齐（${metrics.width}px）`);
+    assert.equal(toolbar.width, question.width, `图形旋转顶栏与题卡等宽（${metrics.width}px）`);
+    assert.equal(await fitsViewport(`${mind("quiz")}[data-value="3"]`), true);
+  }
+
   async function checkRotationSheet(expected) {
     await click(mind("rotation-review"));
     const sheet = "dialog.rotation-sheet[open]";

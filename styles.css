@@ -1800,7 +1800,7 @@ body:has(.reason-stats) .training-title { min-width: 5em; }
   }
 }
 
-.rotation-training .drill { width: min(100%, 520px); margin-inline: auto; }
+.rotation-training { max-width: 520px; }
 .rotation-training .rotation-actions { margin-block-start: 8px; gap: 6px; }
 .rotation-actions button { padding-inline: 12px; }
 .rotation-training .rotation-task { color: var(--ink); }
