@@ -184,6 +184,12 @@ try {
   })()`);
   const pageFits = () => js("document.scrollingElement.scrollHeight <= innerHeight + 1 && scrollY === 0");
   const pageOverscroll = () => js("getComputedStyle(document.documentElement).overscrollBehaviorY");
+  const clockBlendsWithSurface = selector => js(`(() => {
+    const clock = getComputedStyle(${q(selector)});
+    return clock.backgroundColor === "rgba(0, 0, 0, 0)" &&
+      clock.color === getComputedStyle(document.body).color &&
+      clock.fontVariantNumeric.includes("tabular-nums");
+  })()`);
   const box = selector => js(`(() => {
     const { x, y, width, height } = ${q(selector)}.getBoundingClientRect();
     return { x, y, width, height };
@@ -290,6 +296,13 @@ try {
   assert.match((await glassStyles(".nav"))[0], /blur\(24px\)/);
   assert.match((await glassStyles(".nav"))[1], /radial-gradient/);
   assert.deepEqual(await glassStyles(".quick-card"), ["none", "none"]);
+  for (const [scheme, expected] of [["light", "rgb(245, 245, 247)"], ["dark", "rgb(22, 22, 24)"]]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    assert.deepEqual(await js("[document.documentElement, document.body].map(el => getComputedStyle(el).backgroundColor)"),
+      [expected, expected], `${scheme} 根背景与主背景一致`);
+  }
+  const mobileNav = await box(".nav");
+  assert.ok(smallPhone.height - mobileNav.y - mobileNav.height >= 11.9, "底栏留出屏幕边缘间距");
   for (const name of ["prefers-reduced-transparency", "prefers-contrast"]) {
     await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" },
       { name, value: name === "prefers-contrast" ? "more" : "reduce" }] });
@@ -662,6 +675,7 @@ try {
   await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await drawerClosed();
+  assert.equal(await js('getComputedStyle(document.querySelector("#analysis-drawer")).display'), "none");
   assert.equal(await js(`document.activeElement === ${q(drawerTrigger)}`), true);
 
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -710,6 +724,9 @@ try {
     await page(`train/${topic}`);
     await exist(".conversion-training");
     await exist(`#question-title .math-${topic === "toFraction" ? "percent" : "fraction"}`);
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: topic === "toFraction" ? "light" : "dark" }] });
+    assert.equal(await clockBlendsWithSurface(".question-timer"), true);
+    assert.equal(await js("getComputedStyle(document.body).backgroundImage"), "none", "作答页画布及状态栏备用底色一致");
     const notation = topic === "toFraction" ? ".math-fraction" : ".math-percent";
     assert.equal(await js(`document.querySelectorAll(".answers ${notation}").length`), 4);
     const correctOption = await js(`(() => {
@@ -769,6 +786,8 @@ try {
   assert.equal(await js('location.hash === "#calc" && document.activeElement.id === "content"'), true);
   await click('[data-m="start"]');
   await position("1 / 10");
+  assert.equal(await clockBlendsWithSurface(".configured-round .run-timer"), true);
+  assert.ok((await box(".training-toolbar")).y >= 11.9, "训练工具栏与屏幕边缘留出间距");
   assert.equal(await js('document.querySelector(".round-progress").value'), 1);
   assert.equal(await fitsViewport(".keypad-submit"), true);
   assert.equal(await js("document.documentElement.scrollHeight <= innerHeight + 1"), true);
@@ -1619,6 +1638,7 @@ try {
   await click('a[href="#mixed"]');
   await click("[data-plan-form] button[type=submit]");
   await exist("#plan-clock");
+  assert.equal(await clockBlendsWithSurface("#plan-clock"), true);
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   assert.equal(await fitsViewport(planAction("finish")), true);
   assert.equal(await js(`${q(planAction("finish"))}.closest(".training-toolbar") !== null`), true);

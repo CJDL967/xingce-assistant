@@ -597,6 +597,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await call("Emulation.setDeviceMetricsOverride", { deviceScaleFactor: 1, ...metrics });
     const toolbar = await box(".rotation-training .training-toolbar");
     const question = await box(".rotation-training .drill");
+    assert.equal(await js('getComputedStyle(document.querySelector("#mind-clock")).backgroundColor'), "rgba(0, 0, 0, 0)");
     assert.equal(toolbar.x, question.x, `图形旋转左边缘对齐（${metrics.width}px）`);
     assert.equal(toolbar.width, question.width, `图形旋转顶栏与题卡等宽（${metrics.width}px）`);
     const lastAnswer = `${mind("quiz")}[data-value="3"]`;
