@@ -2188,3 +2188,122 @@ body:has(#view > :is(.fit-training, .mind-active, .one-table-practice)) { backgr
   [data-mind-game="guess"] .mind-stage .mind-number-keys { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   [data-mind-game="guess"] .mind-stage .mind-number-pad .field { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
 }
+
+/* The utility tabs use the same tinted surfaces as the training overview. */
+#view[data-page="mistakes"] { --section-tint: var(--tile-peach); }
+#view[data-page="stats"] { --section-tint: var(--tile-mint); }
+#view[data-page="settings"] { --section-tint: var(--tile-blue); }
+#view:is([data-page="mistakes"], [data-page="stats"], [data-page="settings"]) > .page-heading {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 19px;
+  background-color: var(--surface);
+  background-color: color-mix(in srgb, var(--section-tint) 42%, var(--surface));
+  box-shadow: inset 0 1px var(--surface-rim), var(--shadow);
+}
+
+.mistake-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+.mistake-label {
+  padding: 2px 8px; border-radius: 100px;
+  background: var(--muted-surface); color: var(--ink); font-size: var(--text-caption); font-weight: 650;
+}
+#view[data-page="mistakes"] .records .surface { border-radius: 18px; }
+#view[data-page="mistakes"] .record-actions .secondary { background: var(--active); border-color: var(--border); }
+#view[data-page="mistakes"] .record-actions .quiet:not(.danger-action) { color: var(--muted); }
+.mistake-tools > a.secondary { border-color: var(--border); }
+#view[data-page="mistakes"] .mistake-selectable:has(input:checked) .mistake-label { background: var(--surface); }
+
+#view[data-page="stats"] > .metric-grid {
+  border-radius: 19px;
+  background-color: var(--surface);
+  background-color: color-mix(in srgb, var(--tile-mint) 23%, var(--surface));
+}
+#view[data-page="stats"] .metric dd { line-height: 1.2; }
+#view[data-page="stats"] .stats-sync { min-height: 20px; margin: 0 0 6px; }
+#view[data-page="stats"] .practice-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 5px;
+  margin-block: 8px 0;
+  padding: 5px;
+  border-radius: 18px;
+}
+#view[data-page="stats"] .practice-comparison > div {
+  min-width: 0; padding: 7px 10px; border-radius: 12px;
+  background: var(--muted-surface); overflow-wrap: anywhere;
+}
+#view[data-page="stats"] .practice-comparison dd { font-size: var(--text-answer); }
+#view[data-page="stats"] .practice-comparison small { font-size: var(--text-caption); }
+#view[data-page="stats"] :is(.stats-panel, .plan-stats) { border-radius: 20px; }
+#view[data-page="stats"] .stats-panel .activity-track { width: min(100%, 18px); }
+#view[data-page="stats"] .stats-panel .activity-track > span {
+  background: linear-gradient(to bottom, var(--accent), color-mix(in srgb, var(--accent) 65%, var(--muted-surface)));
+}
+#view[data-page="stats"] .stats-panel .activity li[aria-current] .activity-track > span { background: var(--accent); }
+#view[data-page="stats"] .skill-card-heading .secondary { border-color: var(--border); }
+
+#view[data-page="settings"] .settings-panel { border-radius: 20px; gap: 8px; }
+#view[data-page="settings"] .settings-panel :is(.settings-actions .secondary, .sync-login .secondary) { border-color: var(--border); }
+#view[data-page="settings"] .settings-panel [data-action="check-update"] { background: var(--active); }
+#view[data-page="settings"] .settings-actions { min-height: 44px; }
+#view[data-page="settings"] .settings-panel [aria-pressed="true"] { box-shadow: inset 0 1px var(--surface-rim); }
+#view[data-page="settings"] :is(.install-help, .sync-details) > summary {
+  border-radius: 12px; padding-inline: 9px;
+  background: var(--muted-surface);
+}
+#view:is([data-page="mistakes"], [data-page="stats"], [data-page="settings"])
+  :is(.record-actions, .mistake-tools, .skill-card-heading, .settings-panel) :is(button, a) {
+  min-inline-size: 44px;
+}
+
+@media (max-width: 699px) {
+  #view:is([data-page="mistakes"], [data-page="stats"], [data-page="settings"]) > .page-heading {
+    padding: 9px 11px;
+    margin-bottom: 8px;
+    border-radius: 16px;
+  }
+  #view:is([data-page="mistakes"], [data-page="stats"], [data-page="settings"]) > .page-heading h1 {
+    font-size: clamp(1.38rem, 5.8vw, 1.65rem);
+  }
+  #view[data-page="mistakes"] .mistake-filters { gap: 6px; margin-bottom: 8px; }
+  #view[data-page="mistakes"] .mistake-filters .segmented { width: 100%; padding: 3px; }
+  #view[data-page="mistakes"] .mistake-filters .segmented button { flex: 1 1 6em; padding-inline: 6px; }
+  #view[data-page="mistakes"] .mistake-tools { width: 100%; gap: 5px; }
+  #view[data-page="mistakes"] .mistake-tools > * { flex: 1 1 5em; }
+  #view[data-page="mistakes"] .records { gap: 7px; }
+  #view[data-page="mistakes"] .records li { gap: 5px; padding: 8px 10px; }
+  #view[data-page="mistakes"] .records .mistake-selectable { padding: 0; }
+  #view[data-page="mistakes"] .mistake-selectable > label { gap: 9px; padding: 9px 10px; }
+  #view[data-page="mistakes"] .record-actions { width: 100%; justify-content: end; gap: 4px; }
+  #view[data-page="mistakes"] .record-actions > :is(button, a),
+  #view[data-page="mistakes"] .mistake-tools > :is(button, a) {
+    gap: 4px; padding-inline: 8px; font-size: var(--text-caption);
+  }
+  #view[data-page="mistakes"] .record-actions > a.secondary { min-width: 64px; }
+  #view[data-page="mistakes"] .empty { padding-block: 17px; }
+  #view[data-page="stats"] .stats-grid, #view[data-page="settings"] .settings-grid { gap: 8px; }
+  #view[data-page="stats"] .stats-grid { margin-top: 8px; }
+  #view[data-page="stats"] .stats-panel, #view[data-page="settings"] .settings-panel { padding: 10px 11px; }
+  #view[data-page="stats"] .stats-panel h2, #view[data-page="settings"] .settings-panel h2 { gap: 6px; }
+  #view[data-page="stats"] .stats-panel .activity { margin-top: 9px; gap: 4px; }
+  #view[data-page="stats"] .stats-panel .activity li { grid-template-rows: auto 72px auto; }
+  #view[data-page="stats"] .topic-stats { margin-top: 6px; }
+  #view[data-page="stats"] .topic-stats :is(th, td) { padding: 5px 3px; }
+  #view[data-page="stats"] .topic-stats th[scope="row"] { min-width: 0; }
+  #view[data-page="stats"] .skill-grid { gap: 6px; margin-top: 7px; }
+  #view[data-page="stats"] .skill-card { gap: 4px; padding: 6px 8px; }
+  #view[data-page="settings"] .display-settings {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.6rem), 1fr)); gap: 6px;
+  }
+  #view[data-page="settings"] .display-settings .segmented { display: flex; padding: 3px; gap: 2px; }
+  #view[data-page="settings"] .display-settings .segmented button { flex: 1 1 2.5em; padding-inline: 4px; }
+  #view[data-page="settings"] .preference-group legend { margin-bottom: 3px; }
+  #view[data-page="settings"] .settings-actions { gap: 5px; }
+  #view[data-page="settings"] .settings-actions > button { flex: 1 1 auto; padding-inline: 9px; }
+  #view[data-page="settings"] [data-sync-form="password"] .primary { justify-self: stretch; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  #view:is([data-page="mistakes"], [data-page="stats"], [data-page="settings"]) > .page-heading,
+  #view[data-page="stats"] > .metric-grid { background-color: var(--surface); }
+}

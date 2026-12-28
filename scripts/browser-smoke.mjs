@@ -375,6 +375,7 @@ try {
     await exist('.nav [href="#stats"][aria-current="page"]');
     assert.equal(await js('document.querySelector(".nav").dataset.selection'), "slide");
     assert.equal(await js('document.querySelector(".nav-selection").getAnimations().some(animation => animation.transitionProperty === "transform")'), true);
+    assert.equal(await js('document.querySelector("#view").getAnimations().some(animation => animation.effect.getKeyframes().some(frame => frame.opacity === "0.62"))'), true);
     await until(navAligned, "滑动后对齐统计入口");
     assert.ok((await box(".nav-selection"))[axis] > from[axis]);
     await click('.nav [href="#home"]');
@@ -434,6 +435,7 @@ try {
   await click('.nav [href="#settings"]');
   await exist('.nav [href="#settings"][aria-current="page"]');
   assert.equal(await js('document.querySelector(".nav-selection").getAnimations().length'), 0);
+  assert.equal(await js('document.querySelector("#view").getAnimations().length'), 0);
   assert.equal(await navAligned(), true);
   await click('.nav [href="#home"]');
   await exist('.nav [href="#home"][aria-current="page"]');
@@ -1422,6 +1424,8 @@ try {
   const first = await box(".settings-grid .settings-panel:first-child");
   const second = await box(".settings-grid .settings-panel:nth-child(2)");
   assert.ok(first.y + first.height < second.y && Math.abs(first.x - second.x) < 1);
+  assert.ok((await box('[data-action="answer-hand"]')).width >= 44);
+  assert.ok((await box('[data-action="check-update"]')).height >= 44);
   await page("train/toFraction");
   await exist(".conversion-training");
   const readingFont = () => js('parseFloat(getComputedStyle(document.querySelector("#question-title")).fontSize)');

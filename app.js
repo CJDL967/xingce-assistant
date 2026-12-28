@@ -46,6 +46,8 @@ const layout = document.querySelector("#layout");
 const navigation = layout.querySelector(".nav");
 const navigationLinks = [...navigation.querySelectorAll("a")];
 const mobileNavigation = matchMedia("(max-width: 699px)");
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const mainTabs = navigationLinks.map(link => link.hash);
 let navSelectionBox = "";
 let navGesture;
 let suppressNavClick = false;
@@ -498,14 +500,14 @@ function mistakes() {
   const matching = records.filter(item => item.resolved === (mistakeFilter === "resolved"));
   const openCount = records.filter(item => !item.resolved).length;
   const checked = matching.filter(({ attempt }) => selectedMistakes.has(attempt.id)).length;
-  return `${heading("错题本", "重练答错的题目，巩固容易出错的知识点。")}
+  return `${heading("错题本")}
     <div class="mistake-filters">
       <div class="segmented" role="group" aria-label="筛选错题">
         <button type="button" data-filter="open" aria-pressed="${mistakeFilter === "open"}">待复习 ${openCount}</button>
         <button type="button" data-filter="resolved" aria-pressed="${mistakeFilter === "resolved"}">已掌握 ${records.length - openCount}</button>
       </div>
       <div class="mistake-tools">
-      ${managingMistakes ? "" : '<a class="text-link" href="#memory">间隔复习</a>'}
+      ${managingMistakes ? "" : '<a class="secondary" href="#memory">间隔复习</a>'}
       ${matching.length && !managingMistakes ? '<button class="primary" type="button" data-action="review-mistakes">开始连练</button>' : ""}
       ${matching.length || managingMistakes ? `<button class="secondary" type="button" data-action="manage-mistakes"
         aria-pressed="${managingMistakes}">${managingMistakes ? "完成选择" : "批量管理"}</button>` : ""}
@@ -513,7 +515,8 @@ function mistakes() {
     ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => {
       const source = attempt.run;
       const sourceRoute = source?.mode === "daily" || source?.mode === "mixed" ? "plan-result" : "detail";
-      const label = `${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次`;
+      const label = `<span class="mistake-label">${topics[attempt.question.topic].name}</span>
+        <span class="record-label">错 ${number.format(misses)} 次</span>`;
       const prompt = formatMathText(attempt.question.prompt, escape);
       const range = answerRangeText(attempt.question);
       const answers = `${attempt.question.input === "numeric" ? "上次作答" : "上次错选"} ${formatMathText(attempt.selected, escape)}
@@ -522,10 +525,10 @@ function mistakes() {
       return managingMistakes ? `<li class="surface mistake-selectable"><label>
         <input type="checkbox" data-mistake-select value="${escape(attempt.id)}"
           aria-label="选择错题 ${escape(attempt.question.prompt)}" ${selectedMistakes.has(attempt.id) ? "checked" : ""}>
-        <span class="mistake-pick-detail"><span class="record-label">${label}</span>
+        <span class="mistake-pick-detail"><span class="mistake-meta">${label}</span>
           <strong class="mistake-pick-prompt">${prompt}</strong><span class="record-label">${answers}</span>
         </span></label></li>` : `
-      <li class="surface"><div><span class="record-label">${label}</span><h2>${prompt}</h2><p>${answers}</p></div>
+      <li class="surface"><div><div class="mistake-meta">${label}</div><h2>${prompt}</h2><p>${answers}</p></div>
         <div class="record-actions">
           <button class="quiet danger-action" type="button" data-action="remove-mistake" data-id="${escape(attempt.id)}">移出错题本</button>
           ${source ? `<a class="quiet" data-mistake-origin="${escape(attempt.id)}"
@@ -943,6 +946,7 @@ function render(moveFocus = false) {
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
   layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || migrationPage && migration.activeFocus() ||
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
+  view.dataset.page = current.page;
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
   positionNavSelection(previousTab !== navigation.querySelector('[aria-current="page"]'));
   if (current.page === "home" && view.querySelector("[data-resume-deadline]")) {
@@ -1343,6 +1347,10 @@ if (new URLSearchParams(location.search).has("code") && location.hash !== "#sett
   history.replaceState(history.state, "", `${location.pathname}${location.search}#settings`);
 }
 let renderedHash = location.hash;
+let tabTransition;
+reduceMotion.addEventListener("change", () => {
+  if (reduceMotion.matches) tabTransition?.cancel();
+});
 window.addEventListener("hashchange", () => {
   if (analysisDrawer.open) analysisDrawer.close();
   if (!migration.leave(route().page)) {
@@ -1351,6 +1359,9 @@ window.addEventListener("hashchange", () => {
     return;
   }
   const next = route();
+  const previousTab = mainTabs.indexOf(renderedHash || "#home");
+  const nextTab = mainTabs.indexOf(location.hash || "#home");
+  tabTransition?.cancel();
   locatedSourceHash = undefined;
   if (next.page === "mistakes" && mistakeReturn?.href === renderedHash) {
     restoreMistakeView = mistakeReturn;
@@ -1365,6 +1376,13 @@ window.addEventListener("hashchange", () => {
   renderedHash = location.hash;
   session = undefined;
   render(true);
+  if (previousTab >= 0 && nextTab >= 0 && previousTab !== nextTab && !reduceMotion.matches) {
+    const direction = Math.sign(nextTab - previousTab);
+    tabTransition = view.animate([
+      { opacity: 0.62, transform: `translateX(${direction * 8}px)` },
+      { opacity: 1, transform: "translateX(0)" },
+    ], { duration: 230, easing: "cubic-bezier(.22, .8, .25, 1)" });
+  }
 });
 window.addEventListener("focus", () => {
   if (route().page === "mind-history") mind.refresh();
