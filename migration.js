@@ -667,10 +667,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     }
   }
 
-  function reviewCard({ question, selected, elapsed: duration, run }) {
+  function reviewCard({ question, selected, elapsed: duration, run }, fromMistakes = false) {
     const correct = isCorrect(question, selected);
     const range = answerRangeText(question);
-    return `<article class="surface review-card"><div class="question-meta review-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
+    return `<article class="surface review-card"${fromMistakes ? ' data-review-source tabindex="-1"' : ""}><div class="question-meta review-meta"><span>第 ${run.position} 题 · ${escape(question.variant ?? run.label)}</span>
       <span class="status-tag ${correct ? "right-text" : "wrong-text"}">${correct ? "回答正确" : "回答错误"}</span></div>
       <h2>${notation(question.prompt)}</h2>${material(question.data)}
       ${question.options ? `<ol class="review-options">${question.options.map((value, index) =>
@@ -683,25 +683,31 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
   }
 
-  function resultPage(key, immediate) {
-    const found = practiceRuns(attempts()).find(item => item.id === (key ?? (immediate && round?.saved ? round.id : null)));
-    if (!found) return top("未找到练习记录", "记录可能已清除，或仍在读取。");
+  function resultPage(key, immediate, sourceAttempt) {
+    let id = immediate && round?.saved ? round.id : undefined;
+    if (key !== undefined) {
+      try { id = decodeURIComponent(key); }
+      catch { id = undefined; }
+    }
+    const found = practiceRuns(attempts()).find(item => item.id === id);
+    if (!found) return top("未找到练习记录", "记录可能已清除，或仍在读取。", sourceAttempt ? "mistakes" : "home");
     if (resultFilter.id !== found.id) resultFilter = { id: found.id, wrongOnly: false };
+    const back = sourceAttempt ? "mistakes" : immediate ? found.mode : `history/${found.mode}`;
     const stats = summarize(found.entries);
     const errors = stats.total - stats.correct;
     const visible = resultFilter.wrongOnly ? found.entries.filter(entry => !isCorrect(entry.question, entry.selected)) : found.entries;
-    return `${top(immediate ? "本次练习结果" : "练习详情", `${escape(found.label)} · ${escape(found.settings)}`, immediate ? found.mode : `history/${found.mode}`)}
+    return `${top(immediate ? "本次练习结果" : "练习详情", `${escape(found.label)} · ${escape(found.settings)}`, back)}
       <section class="surface config-panel"><dl class="summary-list"><div><dt>共</dt><dd>${found.amount} 题</dd></div>
       <div><dt>答对</dt><dd>${stats.correct} 题</dd></div><div><dt>总用时</dt><dd>${time(stats.elapsed)}</dd></div></dl>
       ${stats.total < found.amount ? `<p class="muted">已作答 ${stats.total} 题，未作答 ${found.amount - stats.total} 题。</p>` : ""}</section>
       ${reviewActions(found.entries, found.id)}
       <div class="segmented" role="group" aria-label="筛选复盘题目">${btn("filter-result", `全部 ${stats.total}`, "", `data-value="all" aria-pressed="${!resultFilter.wrongOnly}"`)}
       ${btn("filter-result", `错题 ${errors}`, "", `data-value="wrong" aria-pressed="${resultFilter.wrongOnly}"`)}</div>
-      <section class="review-list" aria-label="逐题复盘">${visible.length ? visible.map(reviewCard).join("") :
+      <section class="review-list" aria-label="逐题复盘">${visible.length ? visible.map(entry => reviewCard(entry, entry.id === sourceAttempt)).join("") :
         emptyState("check", "本组没有错题", "", btn("filter-result", "查看全部题目", "secondary", 'data-value="all"'))}</section>
       <div class="config-actions glass"><div class="action-row">${found.skill || found.recipe || immediate && Object.hasOwn(pref, found.mode) ? btn("repeat-result",
         found.skill ? "再测同类新题" : found.recipe ? "再练同类题" : "按当前设置再练", "primary", `data-value="${escape(found.id)}"`) : ""}
-      ${link(immediate ? found.mode : `history/${found.mode}`, "返回")}</div>${errorSlot}</div>`;
+      ${link(back, sourceAttempt ? "返回错题本" : "返回")}</div>${errorSlot}</div>`;
   }
 
   function history(mode) {
@@ -1491,7 +1497,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         { ...pref.fill, questions: [question], amount: 1, label: "错题重练" }, true);
       location.hash = "round";
     },
-    render(page, key) {
+    render(page, key, sourceAttempt) {
       clearInterval(timer);
       if (currentPage === "detail" && page === "history" && historyDetail) {
         const previousDetail = historyDetail;
@@ -1517,7 +1523,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         }
         return tablePage();
       }
-      if (page === "result" || page === "detail") return resultPage(key, page === "result");
+      if (page === "result" || page === "detail") return resultPage(key, page === "result", sourceAttempt);
       if (page === "history") return history(key);
       return "";
     },

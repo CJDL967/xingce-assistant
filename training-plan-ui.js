@@ -186,12 +186,12 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
       </section></div>`;
   }
 
-  function result(id) {
+  function result(id, sourceAttempt) {
     let decoded;
     try { decoded = decodeURIComponent(id); } catch { return heading("找不到练习结果", undefined, "home"); }
     const run = practiceRuns(attempts()).find(run => run.id === decoded && Object.hasOwn(trainingModes, run.mode)) ??
       Object.values(pendingResults).find(item => item.id === decoded);
-    if (!run) return heading("练习结果", "正在读取记录，或该组记录已不存在。", "home");
+    if (!run) return heading("练习结果", "正在读取记录，或该组记录已不存在。", sourceAttempt ? "mistakes" : "home");
     const minutes = Number(run.settings.split(" ")[0]);
     const level = run.mode === "daily" ? "normal" : Object.keys(trainingLevels)
       .find(key => run.settings.endsWith(` · ${trainingLevels[key]}`));
@@ -203,7 +203,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     const answered = counts.correct + counts.wrong;
     const maxElapsed = Math.max(1, ...run.entries.map(entry => entry.elapsed));
     return `${heading(run.mode === "mixed" ? "限时计算结果" : "今日训练结果",
-      `${escape(run.settings)} · ${run.expired ? "到时自动交卷" : "已交卷"} · ${time(totalTime(run))}`, run.mode)}
+      `${escape(run.settings)} · ${run.expired ? "到时自动交卷" : "已交卷"} · ${time(totalTime(run))}`, sourceAttempt ? "mistakes" : run.mode)}
       <section class="surface plan-summary" aria-label="本组成绩">
         <div class="plan-summary-heading"><p>已答 <strong>${answered}</strong><span> / ${run.amount} 题</span></p>
           <p class="plan-summary-accuracy"><span>已答正确率</span> <strong>${accuracy(answered ? counts.correct / answered : null)}</strong></p></div>
@@ -228,7 +228,8 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
           const state = entryOutcome(entry);
           const question = entry.question;
           const range = answerRangeText(question);
-          return `<li data-outcome="${state}" data-marked="${entry.run.marked === true}" data-elapsed="${entry.elapsed}" data-position="${entry.run.position}"><details>
+          const fromMistakes = entry.id === sourceAttempt;
+          return `<li${fromMistakes ? " data-review-source" : ""} data-outcome="${state}" data-marked="${entry.run.marked === true}" data-elapsed="${entry.elapsed}" data-position="${entry.run.position}"><details${fromMistakes ? " open" : ""}>
             <summary><span class="plan-review-topic"><span class="plan-review-number">${entry.run.position}</span>
               <span>${escape(questionType(question))}${entry.run.marked ? ' <small class="plan-review-mark">已标记</small>' : ""}</span></span>
             <span class="plan-outcome ${state}">${labels[state]}</span>
@@ -242,8 +243,10 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
               <p>${format(question.explanation)}</p></div></details></li>`;
         }).join("")}
       </ol></section>
-      ${canRepeat ? `<div class="config-actions glass"><div class="action-row">${button("repeat", "再练同类题", "primary",
-        `data-mode="${run.mode}" data-minutes="${minutes}" data-level="${level}"`)}</div></div>` : ""}`;
+      ${canRepeat || sourceAttempt ? `<div class="config-actions glass"><div class="action-row">
+        ${canRepeat ? button("repeat", "再练同类题", "primary", `data-mode="${run.mode}" data-minutes="${minutes}" data-level="${level}"`) : ""}
+        ${sourceAttempt ? '<a class="secondary" href="#mistakes">返回错题本</a>' : ""}
+      </div></div>` : ""}`;
   }
 
   function monitor() {
@@ -584,7 +587,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
       active = false;
       round = undefined;
     },
-    render(page, key) {
+    render(page, key, sourceAttempt) {
       if (page === "plan-run") {
         const selected = key ? Object.hasOwn(drafts, key) && drafts[key] : round ?? Object.values(drafts)[0];
         round = selected;
@@ -592,7 +595,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
         if (round?.finished === undefined && !opened) resumeTiming();
         return questionScreen();
       }
-      if (page === "plan-result") return result(key);
+      if (page === "plan-result") return result(key, sourceAttempt);
       return configure(page);
     },
     progress() {

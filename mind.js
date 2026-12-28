@@ -1,6 +1,6 @@
 import { compareRotation, decompositionReplay, mixRotationModes, piecePlacement, rotationMixedSeconds, turnPiece } from "./rotation-levels.js";
 import { flashLevelQuestion, mindLevel, mindLevels, rotationLevelQuestion, stroopLevelQuestion } from "./mind-levels.js";
-import { bestTimes, readActivities, storeActivities } from "./activities.js";
+import { bestTimes, deleteActivities, readActivities, storeActivities } from "./activities.js";
 import { formatFormula, formatMathText } from "./math-notation.js";
 import { checkMindSettings, mindFields, modeForSettings, standardMode } from "./mind-settings.js";
 import { combine, compareGuess, fraction, inkColors, memoryHit, mentalQuestion, mindGroups, mindNames, operations,
@@ -82,7 +82,7 @@ function savedCustom() {
   return {};
 }
 
-export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, notify, render, savePreset }) {
+export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, notify, render, savePreset, activityHistoryChanged }) {
   let active;
   let page;
   let tick;
@@ -92,6 +92,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   let hasLoaded = false;
   let loading;
   let filter = "";
+  let managingHistory = false;
+  const selectedHistory = new Set();
   const custom = savedCustom();
   const verification = game => pending[game] ?? "玩法、难度和计分采用网页方案，原端待核验。";
 
@@ -101,7 +103,9 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     try {
       entries = await loading;
       hasLoaded = true;
-      if (update && page === "mind-history") render();
+      const available = new Set(entries.map(item => item.id));
+      for (const id of selectedHistory) if (!available.has(id)) selectedHistory.delete(id);
+      if (update && page === "mind-history" && !view.querySelector("dialog[open]")) render();
     } catch {
       if (page === "mind-history") notify("无法读取思维训练历史。");
     } finally { loading = undefined; }
@@ -790,17 +794,73 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       ${result}${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}</section></div>`;
   }
 
+  const visibleHistory = () => entries.filter(item => !filter || item.game === filter).sort((a, b) => b.at - a.at);
+
+  function updateHistorySelection() {
+    const checks = [...view.querySelectorAll("[data-mind-history-check]")];
+    const count = checks.filter(input => input.checked).length;
+    view.querySelector("#mind-history-selected").textContent = `已选 ${count} 条`;
+    view.querySelector('[data-mind="history-select-all"]').textContent = count === checks.length ? "取消全选" : "全选当前列表";
+    view.querySelector('[data-mind="history-delete-selected"]').disabled = count === 0;
+  }
+
+  function confirmHistoryDeletion(ids) {
+    const chosen = visibleHistory().filter(item => ids.has(item.id));
+    if (!chosen.length) return;
+    const count = chosen.length;
+    const dialog = openModal("mind-history-delete-label", count === 1 ? "删除这条训练记录？" : `删除所选 ${count} 条训练记录？`,
+      `<p>删除会同步到同账号的设备，并重新计算相关训练的历史最佳。</p>
+      <div class="action-row"><button class="secondary" type="button" data-mind-history-cancel autofocus>取消</button>
+      <button class="danger-button" type="button" data-mind-history-confirm>删除记录</button></div>`);
+    dialog.querySelector("[data-mind-history-cancel]").onclick = () => dialog.close();
+    dialog.querySelector("[data-mind-history-confirm]").onclick = async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const removed = new Set(chosen.map(item => item.id));
+        await deleteActivities([...removed]);
+        entries = entries.filter(item => !removed.has(item.id));
+        selectedHistory.clear();
+        if (!visibleHistory().length) managingHistory = false;
+        activityHistoryChanged();
+        dialog.close();
+        if (page === "mind-history") {
+          render();
+          view.querySelector('[data-mind="history-manage"], [data-mind-filter]')?.focus({ preventScroll: true });
+        }
+        notify(`已删除 ${count} 条训练记录。`);
+      } catch {
+        button.disabled = false;
+        notify("训练记录暂未删除，请重试。");
+      }
+    };
+  }
+
   function history() {
-    const sorted = entries.filter(item => !filter || item.game === filter).sort((a, b) => b.at - a.at);
+    const sorted = visibleHistory();
     return `${heading("思维训练历史", "", "thinking")}
-      <div class="history-controls"><label class="field"><span>训练项目</span><select data-mind-filter><option value="">全部项目</option>
-      ${Object.entries(mindNames).map(([id, name]) => `<option value="${id}" ${filter === id ? "selected" : ""}>${name}</option>`).join("")}</select></label></div>
-      <section class="review-list">${sorted.length ? sorted.map(item => `<article class="surface history-row"><div><h2>${mindNames[item.game]}</h2>
+      <div class="mind-history-tools">
+        <div class="history-controls"><label class="field"><span>训练项目</span><select data-mind-filter><option value="">全部项目</option>
+        ${Object.entries(mindNames).map(([id, name]) => `<option value="${id}" ${filter === id ? "selected" : ""}>${name}</option>`).join("")}</select></label></div>
+        ${sorted.length || managingHistory ? btn("history-manage", managingHistory ? "完成选择" : "批量管理", "secondary", `aria-pressed="${managingHistory}"`) : ""}
+      </div>
+      ${managingHistory && sorted.length ? `<div class="mind-history-selection action-row">
+        <span id="mind-history-selected" role="status">已选 ${selectedHistory.size} 条</span>
+        ${btn("history-select-all", selectedHistory.size === sorted.length ? "取消全选" : "全选当前列表")}
+        ${btn("history-delete-selected", "删除所选", "danger-button", selectedHistory.size ? "" : "disabled")}
+      </div>` : ""}
+      <section class="review-list">${sorted.length ? sorted.map(item => `<article class="surface history-row mind-history-row">
+        ${managingHistory ? `<label class="mind-history-check">
+          <input type="checkbox" data-mind-history-check value="${escape(item.id)}" ${selectedHistory.has(item.id) ? "checked" : ""}>
+          <span class="sr-only">选择 ${mindNames[item.game]} ${prettyDate.format(item.at)}</span></label>` : ""}
+        <div><h2>${mindNames[item.game]}</h2>
         <p>${prettyDate.format(item.at)}${modeLabel(item.game, item.mode, item.settings) ? ` · ${modeLabel(item.game, item.mode, item.settings)}` : ""}</p>
         ${item.settings && customDetails(item.game, item.settings) ? `<p class="muted">${customDetails(item.game, item.settings)}</p>` : ""}
         ${item.rotationReview ? `<details class="rotation-history"><summary>逐题复盘</summary>${rotationReviewView({ review: item.rotationReview, filter: "all", sort: "order" }, false)}</details>` : ""}
         ${item.game === "nback" ? `<p>答对 ${item.score} · 误判 ${item.wrong} · 漏答 ${item.missed}</p>` : ""}</div>
-        <span class="history-score"><strong>${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}</strong>${time(item.elapsed)}</span></article>`).join("") :
+        <span class="history-score"><strong>${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}</strong>${time(item.elapsed)}</span>
+        ${managingHistory ? "" : btn("history-delete", "删除", "quiet mind-history-remove",
+          `data-value="${escape(item.id)}" aria-label="删除 ${mindNames[item.game]} ${prettyDate.format(item.at)} 的记录"`)}</article>`).join("") :
         hasLoaded ? emptyState("book", "暂无训练记录", filter ? "所选项目还没有训练成绩。" : "完成一次训练后，可以在这里查看成绩。",
           '<a class="secondary" href="#thinking">选择训练</a>') : '<p role="status" class="muted">正在读取训练记录…</p>'}</section>`;
   }
@@ -1034,8 +1094,14 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       render();
       view.querySelector(`[data-rotation-${field}]`)?.focus({ preventScroll: true });
     }
+    if (event.target.matches("[data-mind-history-check]")) {
+      if (event.target.checked) selectedHistory.add(event.target.value);
+      else selectedHistory.delete(event.target.value);
+      updateHistorySelection();
+    }
     if (event.target.matches("[data-mind-filter]")) {
       filter = event.target.value;
+      selectedHistory.clear();
       render();
       view.querySelector("[data-mind-filter]")?.focus();
     }
@@ -1104,6 +1170,25 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     const game = location.hash.split("/")[1];
     const s = active;
     switch (action) {
+      case "history-manage":
+        managingHistory = !managingHistory;
+        selectedHistory.clear();
+        render();
+        view.querySelector('[data-mind="history-manage"]')?.focus({ preventScroll: true });
+        break;
+      case "history-select-all": {
+        const checks = [...view.querySelectorAll("[data-mind-history-check]")];
+        const select = selectedHistory.size !== checks.length;
+        for (const check of checks) {
+          check.checked = select;
+          if (select) selectedHistory.add(check.value);
+          else selectedHistory.delete(check.value);
+        }
+        updateHistorySelection();
+        break;
+      }
+      case "history-delete": confirmHistoryDeletion(new Set([value])); break;
+      case "history-delete-selected": confirmHistoryDeletion(selectedHistory); break;
       case "launch": start(game, mode, true); break;
       case "save-preset": {
         const form = button.closest("[data-mind-custom]");
@@ -1274,6 +1359,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         if (page === "mind-run") { clearTimeout(advance); active = undefined; }
       } else if (active && !tick) tick = setInterval(updateTime, 90);
       const entering = page !== nextPage;
+      if (page === "mind-history" && entering) {
+        managingHistory = false;
+        selectedHistory.clear();
+      }
       page = nextPage;
       if (entering && ["mind", "mind-history", "mind-run"].includes(page)) refresh(page === "mind-history");
       if (page === "thinking") return home();

@@ -1,9 +1,10 @@
 import { acceptCloudPreset, presetSyncRows } from "./preset-storage.js";
-import { acknowledgeActivities, pendingActivities, readActivities, storeActivities, validActivity } from "./activities.js";
+import { acknowledgeActivities, isActivityRemoval, mergeActivityRemovals, pendingActivities, readActivities, storeActivities, validActivity } from "./activities.js";
 import { acknowledgeAttempts, mergeCloudAttempts, pendingAttempts, readAttempts, validAttempt } from "./learning.js";
 import { acceptCloudPreference, localSyncPreferences } from "./sync-preferences.js";
 import { bindSyncAccount, deletedAttempts, saveSyncState, syncState } from "./sync-state.js";
 import { acceptCloudDraft, draftSyncChanges } from "./draft-sync.js";
+import { isMistakeRemoval, mergeCloudMistakeRemovals, pendingMistakeRemovals } from "./mistake-removals.js";
 
 const pageSize = 100;
 const usageRefreshInterval = 300000;
@@ -33,6 +34,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
   let generation = 0;
   let lastSync = null;
   let pendingCount;
+  let pendingHistoryCount;
   let offlineScan = 0;
   let message = session ? "等待同步" : "";
   let authBusy = false;
@@ -49,7 +51,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
   }
 
   function status() {
-    return { email: session?.user.email, message, busy: running || authBusy, lastSync, pendingCount, passwordMessage, databaseUsage };
+    return { email: session?.user.email, message, busy: running || authBusy, lastSync, pendingCount, pendingHistoryCount, passwordMessage, databaseUsage };
   }
 
   function report(next = message) {
@@ -269,7 +271,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     clearTimeout(timer);
     remember(null);
     lastSync = null;
-    pendingCount = undefined;
+    pendingCount = pendingHistoryCount = undefined;
     passwordMessage = "";
     report("已退出同步，本机学习数据仍可使用。");
     if (previous && navigator.onLine) {
@@ -317,7 +319,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
 
   async function historyChanges(bootstrap) {
     const [queuedAttempts, queuedActivities] = await Promise.all([pendingAttempts(), pendingActivities()]);
-    const queue = [...queuedAttempts, ...queuedActivities.map(body => ({ kind: "activity", id: body.id, body }))];
+    const queue = [...queuedAttempts, ...queuedActivities];
     if (!bootstrap) return queue;
     const [attempts, activities, removed] = await Promise.all([readAttempts(), readActivities(), deletedAttempts()]);
     const rows = new Map();
@@ -343,6 +345,8 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     await Promise.all([
       acknowledgeAttempts(rows.filter(row => row.kind === "attempt")),
       acknowledgeActivities(rows.filter(row => row.kind === "activity")),
+      mergeCloudMistakeRemovals(rows.filter(isMistakeRemoval)),
+      mergeActivityRemovals(rows.filter(isActivityRemoval)),
     ]);
   }
 
@@ -354,17 +358,20 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
       const saved = await syncState(accountKey);
       const known = new Set(saved?.known);
       const history = await historyChanges(saved?.recordFormat !== 6);
-      const count = history.filter(row => !known.has(recordKey(row))).length +
+      const historyCount = history.filter(row => !known.has(recordKey(row))).length;
+      const count = historyCount + (await pendingMistakeRemovals()).length +
         preferenceChanges(new Map(saved?.preferences)).length +
         (await draftSyncChanges(new Map(saved?.draftsSent), saved?.drafts ?? {})).length;
       if (ticket === offlineScan && active(expected) && !navigator.onLine) {
         onDrafts(saved?.drafts ?? {});
+        lastSync ??= saved?.lastSync ?? null;
         pendingCount = count;
+        pendingHistoryCount = historyCount;
         report();
       }
     } catch {
       if (ticket === offlineScan && active(expected) && !navigator.onLine) {
-        pendingCount = undefined;
+        pendingCount = pendingHistoryCount = undefined;
         report();
       }
     }
@@ -375,6 +382,8 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     if (!token || !active(expected)) return;
     const accountKey = `progress:${origin}:${session.user.id}`;
     const checkpoint = await syncState(accountKey);
+    if (!active(expected)) return;
+    lastSync ??= checkpoint?.lastSync ?? null;
     // Replay records that an older client may have skipped before it supported their format.
     let cursor = [5, 6].includes(checkpoint?.recordFormat) ? checkpoint.cursor : 0;
     let bootstrap = checkpoint?.recordFormat !== 6;
@@ -382,12 +391,14 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     const preferences = new Map(checkpoint?.preferences);
     const draftsSent = new Map(checkpoint?.draftsSent);
     const drafts = checkpoint?.drafts ?? {};
-    const saveProgress = () => saveSyncState(accountKey, {
+    let mistakeProtocol = checkpoint?.mistakeProtocol;
+    let activityRemovalProtocol = checkpoint?.activityRemovalProtocol;
+    const saveProgress = (successfulAt = lastSync) => saveSyncState(accountKey, {
       recordFormat: bootstrap ? 5 : 6, cursor, ...(bootstrap ? { known: [...known] } : {}), preferences: [...preferences],
-      draftProtocol: 1, draftsSent: [...draftsSent], drafts,
+      draftProtocol: 1, draftsSent: [...draftsSent], drafts, mistakeProtocol, activityRemovalProtocol, lastSync: successfulAt,
     });
-    async function readFeed(after, onlyDrafts = false) {
-      const filter = onlyDrafts ? "&kind=eq.preference&id=like.draft.*" : "";
+    async function readFeed(after, preferencePrefix) {
+      const filter = preferencePrefix ? `&kind=eq.preference&id=like.${preferencePrefix}.*` : "";
       const rows = await request(`/rest/v1/xingce_sync_records?select=kind,id,body,revision&revision=gt.${after}${filter}&order=revision.asc&limit=${pageSize}`, undefined, token);
       if (!Array.isArray(rows)) throw new Error("Invalid sync feed");
       return rows;
@@ -399,7 +410,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
       if (cursor && checkpoint?.draftProtocol !== 1) {
         let draftCursor = 0, rows;
         do {
-          rows = await readFeed(draftCursor, true);
+          rows = await readFeed(draftCursor, "draft");
           if (!active(expected)) return;
           for (const row of rows) {
             if (typeof row.id !== "string" || !Number.isSafeInteger(row.revision) || row.revision <= draftCursor) {
@@ -410,12 +421,33 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
           }
         } while (rows.length === pageSize);
       }
+      async function replayPreferenceChanges(prefix, accept) {
+        let after = 0;
+        while (after < cursor) {
+          const rows = await readFeed(after, prefix);
+          if (!active(expected)) return;
+          if (rows.length && (!Number.isSafeInteger(rows.at(-1).revision) || rows.at(-1).revision <= after)) {
+            throw new Error("Invalid preference feed");
+          }
+          const previous = rows.filter(row => row.revision <= cursor);
+          if (previous.length) {
+            await accept(previous);
+            merged = true;
+          }
+          if (rows.length < pageSize) break;
+          after = rows.at(-1).revision;
+        }
+      }
+      // Older clients may have advanced past these newer preference rows.
+      if (mistakeProtocol !== 1) await replayPreferenceChanges("mistake", mergeCloudMistakeRemovals);
+      if (activityRemovalProtocol !== 1) await replayPreferenceChanges("activity-removed", mergeActivityRemovals);
+      mistakeProtocol = activityRemovalProtocol = 1;
       // Pull first so existing cloud history is merged before uploading this device's history.
       let count;
       do {
         const rows = await readFeed(cursor);
         if (!active(expected)) return;
-        const attempts = [], activities = [], removed = [];
+        const attempts = [], activities = [], removed = [], mistakeRemovals = [], activityRemovals = [];
         for (const row of rows) {
           if (typeof row.id !== "string" || !Number.isSafeInteger(row.revision) || row.revision <= cursor) throw new Error("Invalid sync row");
           cursor = row.revision;
@@ -423,6 +455,8 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
           else if (row.kind === "attempt" && row.body?.id === row.id && validAttempt(row.body)) attempts.push(row.body);
           else if (row.kind === "activity" && row.body?.id === row.id && validActivity(row.body)) activities.push(row.body);
           else if (row.kind === "preference") {
+            if (isMistakeRemoval(row)) { mistakeRemovals.push(row); continue; }
+            if (isActivityRemoval(row)) { activityRemovals.push(row); continue; }
             if (row.id.startsWith("draft.")) {
               acceptCloudDraft(row, drafts);
               continue;
@@ -439,10 +473,15 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
           await mergeCloudAttempts(attempts, removed);
           merged = true;
         }
+        if (activityRemovals.length) {
+          await mergeActivityRemovals(activityRemovals);
+          merged = true;
+        }
         if (activities.length) {
           await storeActivities(activities, { fromCloud: true });
           merged = true;
         }
+        if (mistakeRemovals.length && await mergeCloudMistakeRemovals(mistakeRemovals)) merged = true;
         count = rows.length;
         if (count) await saveProgress();
       } while (count === pageSize && active(expected));
@@ -451,8 +490,10 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
       const history = await historyChanges(bootstrap);
       if (!active(expected)) return;
       await acknowledgeHistoryRows(history.filter(row => known.has(recordKey(row))));
-      const changes = [...history.filter(row => !known.has(recordKey(row))), ...preferenceChanges(preferences),
+      const unsentHistory = history.filter(row => !known.has(recordKey(row)));
+      const changes = [...unsentHistory, ...await pendingMistakeRemovals(), ...preferenceChanges(preferences),
         ...await draftSyncChanges(draftsSent, drafts)];
+      pendingHistoryCount = unsentHistory.length;
       pendingCount = changes.length;
       report();
       for (let index = 0; index < changes.length; index += pageSize) {
@@ -463,15 +504,20 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
         await acknowledgeHistoryRows(batch);
         for (const row of batch) {
           if (row.signature !== undefined) draftsSent.set(row.id, row.signature);
-          else if (row.kind === "preference") preferences.set(row.id, JSON.stringify(row.body));
-          else known.add(recordKey(row));
+          else if (row.kind === "preference") {
+            if (!isMistakeRemoval(row) && !isActivityRemoval(row)) preferences.set(row.id, JSON.stringify(row.body));
+          } else known.add(recordKey(row));
         }
         await saveProgress();
-        if (navigator.onLine && active(expected)) pendingCount = changes.length - index - batch.length;
+        if (navigator.onLine && active(expected)) {
+          pendingCount = changes.length - index - batch.length;
+          pendingHistoryCount -= batch.filter(row => row.kind === "attempt" || row.kind === "activity").length;
+        }
       }
       bootstrap = false;
-      await saveProgress();
-      lastSync = Date.now();
+      const successfulAt = Date.now();
+      await saveProgress(successfulAt);
+      lastSync = successfulAt;
       report("学习记录已同步。");
     } finally {
       refreshDatabaseUsage(token, expected);
@@ -559,7 +605,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     if (previous === session?.user.id) return;
     generation++;
     lastSync = null;
-    pendingCount = undefined;
+    pendingCount = pendingHistoryCount = undefined;
     passwordMessage = "";
     databaseUsage = undefined;
     usageRequestedAt = 0;

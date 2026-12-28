@@ -535,6 +535,15 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
       await exist(frame);
       const numbers = (await read(`${frame} span`)).map(value => Number(value.replace("−", "-")));
       assert.equal(numbers.length, mode === "level9" ? 2 : 1);
+      const divider = await js(`getComputedStyle(document.querySelector('${frame}'), "::before").content !== "none"`);
+      assert.equal(divider, mode === "level9");
+      if (mode === "level9" && index === 0) {
+        assert.equal(await js(`(() => {
+          const card = document.querySelector('${frame}');
+          const box = card.getBoundingClientRect();
+          return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === card;
+        })()`), true);
+      }
       sum += numbers.reduce((total, value) => total + value, 0);
       await click(frame);
     }

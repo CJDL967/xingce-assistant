@@ -9,6 +9,7 @@ import { dailyRecommendation, skillDrill, splitPracticeAttempts } from "./traini
 import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
 import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
+import { readMistakeRemovals, removeMistakesLocally } from "./mistake-removals.js";
 import { createCloudSync } from "./sync.js";
 import { archiveDraft, compareDrafts, copyDraft, deferDraftSettlement, discardSyncedDraft, draftGroups, isClosedDraft, isDiscardedDraft, localDraft, managedDraftRoutes, removeDraftArchive } from "./draft-sync.js";
 import { syncProject } from "./sync-config.js";
@@ -18,6 +19,8 @@ const content = document.querySelector("#content");
 const appVersion = document.querySelector('meta[name="app-version"]').content;
 let updateMessage = "打开应用或回到前台时会自动检查。";
 let manualCheckRunning = false;
+let offlineMessage = "正在准备离线功能";
+let offlineReady = false;
 let syncedDrafts = {};
 document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" class="dialog analysis-drawer" aria-labelledby="analysis-drawer-title">
     <div class="drawer-handle" aria-hidden="true"></div>
@@ -98,10 +101,14 @@ function time(ms) {
 }
 
 function route() {
-  const [page, key] = location.hash.slice(1).split("/");
+  const [page, key, encodedAttempt] = location.hash.slice(1).split("/");
+  let sourceAttempt;
+  if (encodedAttempt && (page === "detail" || page === "plan-result")) {
+    try { sourceAttempt = decodeURIComponent(encodedAttempt); } catch { /* Malformed links still open the practice. */ }
+  }
   if (page === "train" && key !== "reasoning" && Object.hasOwn(topics, key)) return { page, key };
   if (page === "review" && key) return { page, key };
-  return { page: pages.includes(page) ? page : "home", key };
+  return { page: pages.includes(page) ? page : "home", key, sourceAttempt };
 }
 
 const trainLink = topic => `#train/${topic}`;
@@ -344,12 +351,30 @@ function home() {
     </div>`;
 }
 
+let syncedMistakeRemovals = new Map();
+
 function removedMistakes() {
+  let legacy = {};
   try {
     const saved = JSON.parse(localStorage.getItem(removedMistakesKey));
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) legacy = saved;
   } catch { /* The mistake list still works without browser storage. */ }
-  return {};
+  const cutoffs = new Map(Object.entries(legacy).filter(([, at]) => Number.isFinite(at)));
+  for (const [id, at] of syncedMistakeRemovals) cutoffs.set(id, Math.max(cutoffs.get(id) ?? 0, at));
+  return Object.fromEntries(cutoffs);
+}
+
+async function refreshMistakeRemovals(update = true) {
+  let changed = false;
+  try {
+    for (const [id, at] of Object.entries(await readMistakeRemovals())) {
+      if ((syncedMistakeRemovals.get(id) ?? 0) >= at) continue;
+      syncedMistakeRemovals.set(id, at);
+      changed = true;
+    }
+  } catch { /* Locally available mistake filters remain in effect. */ }
+  if (changed && update && ["home", "mistakes", "memory"].includes(route().page) &&
+      !document.querySelector("dialog[open]")) render();
 }
 
 function currentMemorySchedule() {
@@ -409,23 +434,23 @@ function removeMistakes(ids, batch = false) {
     ids.has(attempt.id) && (!batch || resolved === (mistakeFilter === "resolved")));
   if (!records.length) return;
   const count = records.length;
-  const modal = openModal("remove-mistake-title", batch ? `删除所选 ${number.format(count)} 道错题？` : "删除这道错题？",
-    `<p>只从本机错题本移除，练习历史和统计会保留。以后再答错这道题，会重新收录。</p>
+  const modal = openModal("remove-mistake-title", batch ? `将所选 ${number.format(count)} 道题移出错题本？` : "将这道题移出错题本？",
+    `<p>原作答和学习统计会保留。联网后，其他同账号设备也会更新错题本。以后再答错会重新收录。</p>
     <div class="action-row">
       <button class="secondary" type="button" data-close-mistake autofocus>取消</button>
-      <button class="danger-button" type="button" data-confirm-mistake>删除错题</button>
+      <button class="danger-button" type="button" data-confirm-mistake>移出错题本</button>
     </div>`);
   modal.querySelector("[data-close-mistake]").onclick = () => modal.close();
-  modal.querySelector("[data-confirm-mistake]").onclick = () => {
+  modal.querySelector("[data-confirm-mistake]").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
-      const removed = removedMistakes();
-      const cutoffs = Object.fromEntries(records.map(({ attempt: { question, at } }) => {
-        const previous = Object.hasOwn(removed, question.key) && Number.isFinite(removed[question.key]) ? removed[question.key] : 0;
-        return [question.key, Math.max(previous, at)];
-      }));
-      localStorage.setItem(removedMistakesKey, JSON.stringify({ ...removed, ...cutoffs }));
+      await removeMistakesLocally(records.map(({ attempt: { question, at } }) => ({ id: question.key, at })));
+      await refreshMistakeRemovals(false);
+      channel?.postMessage("changed");
     } catch {
-      notify("删除未保存，请检查站点存储权限。");
+      notify("移除未保存，请检查站点存储权限。");
+      button.disabled = false;
       return;
     }
     modal.close();
@@ -486,6 +511,8 @@ function mistakes() {
         aria-pressed="${managingMistakes}">${managingMistakes ? "完成选择" : "批量管理"}</button>` : ""}
     </div></div>
     ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => {
+      const source = attempt.run;
+      const sourceRoute = source?.mode === "daily" || source?.mode === "mixed" ? "plan-result" : "detail";
       const label = `${topics[attempt.question.topic].name} · 错 ${number.format(misses)} 次`;
       const prompt = formatMathText(attempt.question.prompt, escape);
       const range = answerRangeText(attempt.question);
@@ -500,7 +527,9 @@ function mistakes() {
         </span></label></li>` : `
       <li class="surface"><div><span class="record-label">${label}</span><h2>${prompt}</h2><p>${answers}</p></div>
         <div class="record-actions">
-          <button class="quiet danger-action" type="button" data-action="remove-mistake" data-id="${escape(attempt.id)}">删除</button>
+          <button class="quiet danger-action" type="button" data-action="remove-mistake" data-id="${escape(attempt.id)}">移出错题本</button>
+          ${source ? `<a class="quiet" data-mistake-origin="${escape(attempt.id)}"
+            href="#${sourceRoute}/${encodeURIComponent(source.id)}/${encodeURIComponent(attempt.id)}">查看原练习</a>` : ""}
           <a class="secondary" href="#review/${encodeURIComponent(attempt.id)}">重练 ${icon("arrow")}</a>
         </div></li>`;
     }).join("")}</ul>`
@@ -512,7 +541,7 @@ function mistakes() {
       <button class="secondary" type="button" data-action="mistake-select-all">${checked === matching.length ? "取消全选" : "全选当前列表"}</button>
       <span class="mistake-selected" role="status">已选 ${number.format(checked)} 道</span>
       <button class="primary" type="button" data-action="review-selected-mistakes" ${checked ? "" : "disabled"}>练所选</button>
-      <button class="danger-button" type="button" data-action="remove-selected-mistakes" ${checked ? "" : "disabled"}>删除所选</button>
+      <button class="danger-button" type="button" data-action="remove-selected-mistakes" ${checked ? "" : "disabled"}>移出错题本</button>
     </div>` : ""}`;
 }
 
@@ -534,6 +563,7 @@ function stats() {
       ${total ? `<small>单题平均 ${time(average)}</small>` : ""}</div>`;
   }).join("");
   return `${heading("学习统计")}
+    <p id="stats-sync-status" class="stats-sync muted" role="status">${escape(statsSyncCopy(cloudSync.status()))}</p>
     ${metrics(attempts)}
     <dl class="surface config-panel summary-list practice-comparison" aria-label="新题和原题复练对比">${progress}</dl>
     <div class="stats-grid">
@@ -577,8 +607,19 @@ function cloudSpaceDetails(usage) {
     </div>` : ""}`;
 }
 
+function formattedSyncTime(at) {
+  return new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function statsSyncCopy({ email, lastSync, pendingHistoryCount }) {
+  if (!email) return "多端同步未登录";
+  return [lastSync ? `上次同步 ${formattedSyncTime(lastSync)}` : "尚未同步",
+    pendingHistoryCount > 0 ? `待上传 ${number.format(pendingHistoryCount)} 条学习记录` : "",
+    !navigator.onLine ? "当前离线" : ""].filter(Boolean).join(" · ");
+}
+
 function syncStatusCopy({ email, message, lastSync, pendingCount }) {
-  const timestamp = lastSync && new Date(lastSync).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const timestamp = lastSync && formattedSyncTime(lastSync);
   return [message, email && timestamp && `上次同步 ${timestamp}`,
     email && pendingCount !== undefined && `待同步 ${number.format(pendingCount)} 项`].filter(Boolean).join(" · ");
 }
@@ -659,7 +700,7 @@ function settings() {
     ${cloudSettings()}
     <section class="surface settings-panel" aria-labelledby="backup-title">
       <h2 id="backup-title" class="panel-title">${panelSymbol("book")}学习数据</h2>
-      <p>导出备份可迁移到其他设备。导入时会合并记录，跳过重复项。</p>
+      <p>导入时会合并记录，跳过重复项。</p>
       <p id="backup-result" role="status" class="backup-result"></p>
       <div class="settings-actions">
         <button class="secondary" type="button" data-action="export">导出备份</button>
@@ -669,9 +710,13 @@ function settings() {
     </section>
     <section class="surface settings-panel" aria-labelledby="install-title">
       <h2 id="install-title" class="panel-title">${panelSymbol("grid")}安装与离线使用</h2>
-      <dl class="install-steps"><div><dt>iPhone / iPad</dt><dd>Safari 的共享菜单 → 添加到主屏幕。如显示「作为网页 App 打开」，请开启。</dd></div>
-        <div><dt>Mac</dt><dd>Safari 的「文件」菜单 → 添加到程序坞。</dd></div></dl>
-      <p class="offline-note">${icon("check")}<span>显示「离线可用」后，可以断网继续训练。</span></p>
+      <p class="offline-note${offlineReady ? " ready" : ""}"><span class="offline-dot" aria-hidden="true"></span>
+        <span id="settings-offline-status" role="status">${escape(offlineMessage)}</span></p>
+      <details class="install-help">
+        <summary>如何安装</summary>
+        <dl class="install-steps"><div><dt>iPhone / iPad</dt><dd>Safari 的共享菜单 → 添加到主屏幕。如显示「作为网页 App 打开」，请开启。</dd></div>
+          <div><dt>Mac</dt><dd>Safari 的「文件」菜单 → 添加到程序坞。</dd></div></dl>
+      </details>
     </section>
     </div>`;
 }
@@ -841,6 +886,27 @@ navigation.addEventListener("click", event => {
   event.preventDefault();
 }, true);
 
+let mistakeReturn;
+let restoreMistakeView;
+let locatedSourceHash;
+
+view.addEventListener("click", event => {
+  const origin = event.target.closest("[data-mistake-origin]");
+  if (origin && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    mistakeReturn = { href: origin.hash, id: origin.dataset.mistakeOrigin, filter: mistakeFilter, top: window.scrollY,
+      cardTop: origin.closest("li").getBoundingClientRect().top };
+  }
+});
+
+function focusReviewSource() {
+  if (locatedSourceHash === location.hash) return;
+  const source = view.querySelector("[data-review-source]");
+  if (!source) return;
+  locatedSourceHash = location.hash;
+  (source.querySelector("summary") ?? source).focus({ preventScroll: true });
+  source.scrollIntoView({ block: "start", behavior: "instant" });
+}
+
 function render(moveFocus = false) {
   const current = route();
   const migrationPage = migrationPages.includes(current.page);
@@ -873,7 +939,7 @@ function render(moveFocus = false) {
   const views = { home, presets: presetsPage, mistakes, memory: memoryPage, stats, settings };
   const mindHtml = mind.render(current.page, current.key);
   const reasoningHtml = reasoning.render(current.page, current.key);
-  const html = mindHtml || reasoningHtml || (planPage ? trainingPlan.render(current.page, current.key) : migrationPage ? migration.render(current.page, current.key) :
+  const html = mindHtml || reasoningHtml || (planPage ? trainingPlan.render(current.page, current.key, current.sourceAttempt) : migrationPage ? migration.render(current.page, current.key, current.sourceAttempt) :
     trainingPage ? session ? training() : heading("正在读取题目", "请稍候。") : views[current.page]());
   layout.classList.toggle("focus-mode", Boolean(trainingPage && session?.focus || migrationPage && migration.activeFocus() ||
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
@@ -887,9 +953,19 @@ function render(moveFocus = false) {
     }, 1000);
   }
   if (moveFocus) {
-    window.scrollTo(0, 0);
-    (view.querySelector("h1") ?? content).focus({ preventScroll: true });
+    const restore = current.page === "mistakes" ? restoreMistakeView : undefined;
+    restoreMistakeView = undefined;
+    if (restore) {
+      const origin = [...view.querySelectorAll("[data-mistake-origin]")].find(item => item.dataset.mistakeOrigin === restore.id);
+      const top = origin ? window.scrollY + origin.closest("li").getBoundingClientRect().top - restore.cardTop : restore.top;
+      (origin ?? view.querySelector("h1") ?? content).focus({ preventScroll: true });
+      window.scrollTo(0, top);
+    } else {
+      window.scrollTo(0, 0);
+      (view.querySelector("h1") ?? content).focus({ preventScroll: true });
+    }
   }
+  if (current.sourceAttempt) focusReviewSource();
   if (trainingPage && session && session.choice === undefined) {
     timer = setInterval(() => {
       const display = document.querySelector("#timer");
@@ -923,7 +999,14 @@ async function refreshAttempts(update = true) {
 }
 
 const channel = "BroadcastChannel" in window ? new BroadcastChannel(`xingce:${new URL("./", location.href).pathname}`) : null;
-channel?.addEventListener("message", () => refreshAttempts());
+channel?.addEventListener("message", event => {
+  if (event.data === "activity-history") {
+    mind.refresh();
+    return;
+  }
+  refreshAttempts();
+  refreshMistakeRemovals();
+});
 const trainingContext = {
   view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
@@ -932,6 +1015,7 @@ const trainingContext = {
   draftClosed: draft => isDiscardedDraft(draft, syncedDrafts) ||
     isClosedDraft(draft, syncedDrafts, {}) && !isClosedDraft(draft, {}),
   deferTimedSettlement: draft => deferDraftSettlement("mixed", draft, syncedDrafts),
+  activityHistoryChanged: () => channel?.postMessage("activity-history"),
   async changed() {
     await refreshAttempts(false);
     channel?.postMessage("changed");
@@ -1019,6 +1103,8 @@ const cloudSync = createCloudSync(syncProject, state => {
     syncedDrafts = {};
     if (route().page === "home" && !document.querySelector("dialog[open]")) render();
   }
+  const statsStatus = view.querySelector("#stats-sync-status");
+  if (statsStatus) statsStatus.textContent = statsSyncCopy(state);
   const status = view.querySelector("#sync-status");
   if (!status) return;
   if (emailChanged) { render(); return; }
@@ -1038,7 +1124,7 @@ const cloudSync = createCloudSync(syncProject, state => {
       !document.querySelector("dialog[open]")) render();
   migration.reloadPreferences();
   reasoning.reloadPreferences();
-  await Promise.all([refreshAttempts(), mind.refresh()]);
+  await Promise.all([refreshAttempts(), mind.refresh(), refreshMistakeRemovals()]);
   channel?.postMessage("changed");
 }, cloud => {
   const revisions = value => Object.entries(value).map(([id, entry]) => `${id}:${entry.revision ?? "ended"}`).sort().join(" ");
@@ -1265,6 +1351,12 @@ window.addEventListener("hashchange", () => {
     return;
   }
   const next = route();
+  locatedSourceHash = undefined;
+  if (next.page === "mistakes" && mistakeReturn?.href === renderedHash) {
+    restoreMistakeView = mistakeReturn;
+    mistakeFilter = mistakeReturn.filter;
+    mistakeReturn = undefined;
+  }
   if (next.page !== "mistakes") {
     managingMistakes = false;
     selectedMistakes.clear();
@@ -1274,7 +1366,11 @@ window.addEventListener("hashchange", () => {
   session = undefined;
   render(true);
 });
-window.addEventListener("focus", () => refreshAttempts());
+window.addEventListener("focus", () => {
+  if (route().page === "mind-history") mind.refresh();
+  refreshAttempts();
+  refreshMistakeRemovals();
+});
 window.addEventListener("storage", event => {
   if (event.key === presetKey) {
     savedPresets = visiblePresets();
@@ -1315,14 +1411,22 @@ function showUpdateStatus(message = updateMessage) {
   if (button) button.disabled = manualCheckRunning;
 }
 
+function showOfflineStatus(message, ready = false) {
+  offlineMessage = message;
+  offlineReady = ready;
+  for (const status of document.querySelectorAll("#offline-status, #settings-offline-status")) {
+    status.textContent = message;
+    status.parentElement.classList.toggle("ready", ready);
+  }
+}
+
 async function enableOffline() {
-  const status = document.querySelector("#offline-status");
   let checkManually = () => showUpdateStatus("更新服务正在启动，请稍后再试。");
   view.addEventListener("click", event => {
     if (event.target.closest('[data-action="check-update"]')) checkManually();
   });
   if (!("serviceWorker" in navigator)) {
-    status.textContent = "离线使用需要 HTTPS";
+    showOfflineStatus("离线使用需要 HTTPS");
     checkManually = () => showUpdateStatus("当前环境无法检查更新，请通过 HTTPS 打开应用。");
     return;
   }
@@ -1479,11 +1583,10 @@ async function enableOffline() {
     });
     document.addEventListener("close", () => applyUpdate(true), true);
     await workers.ready;
-    status.textContent = "离线可用";
-    status.parentElement.classList.add("ready");
+    showOfflineStatus("离线可用", true);
     foreground();
   } catch {
-    status.textContent = "离线功能暂不可用";
+    showOfflineStatus("离线功能暂不可用");
     checkManually = () => showUpdateStatus("更新服务暂不可用，请重新打开应用后再试。");
   }
 }
@@ -1495,7 +1598,7 @@ if ("ResizeObserver" in window) {
 window.addEventListener("resize", () => positionNavSelection());
 window.addEventListener("xingce:history-upgrade-blocked", () => notify("请关闭这台设备上仍打开的旧版行测助手，以完成本机记录升级。"));
 render();
-refreshAttempts();
+refreshMistakeRemovals().then(() => refreshAttempts());
 enableOffline();
 cloudSync.syncNow();
 cloudSync.handleRedirect();

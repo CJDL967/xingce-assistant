@@ -624,6 +624,7 @@ try {
     await page("mistakes");
     await click('[data-action="remove-mistake"][data-id="memory-long-0"]');
     await click("[data-confirm-mistake]");
+    await until(() => js('!document.querySelector("dialog[open]")'), "旧错题移除已保存在本机");
     await click('.mistake-tools a[href="#memory"]');
     assert.match(await contents(".memory-summary h2"), /20 题到期/);
     assert.deepEqual(errors, []);
@@ -1331,6 +1332,14 @@ try {
   await call("Emulation.setDeviceMetricsOverride", tabletPortrait);
   await page("settings");
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
+  await until(async () => (await contents("#settings-offline-status")) === "离线可用", "设置中直接显示离线状态");
+  assert.equal(await js('document.querySelector(".install-help").open'), false);
+  assert.equal(await contents('[aria-labelledby="backup-title"] > p:first-of-type'), "导入时会合并记录，跳过重复项。");
+  assert.equal(await js(`document.querySelectorAll('[aria-labelledby="backup-title"] .settings-actions button').length`), 2);
+  await click(".install-help summary");
+  assert.ok((await box(".install-steps")).height > 0);
+  assert.equal(await contents("#settings-offline-status"), "离线可用");
+  await click(".install-help summary");
   assert.equal(await fontSize("#hand-title"), await fontSize("#version-title"));
   assert.equal(await fontSize(".sync-login label > span"), await fontSize(".settings-actions .secondary"));
   const email = await box('[data-sync-form="password"] [name="email"]');
@@ -1404,14 +1413,56 @@ try {
     return entry;
   })()`);
   const removeMistake = '[data-action="remove-mistake"][data-id="remove-mistake-fixture"]';
+  const sourceRun = "来源/原练习";
+  const sourceId = "source-mistake-fixture";
+  const withSource = { ...mistake, id: sourceId, question: { ...mistake.question, key: sourceId },
+    run: { id: sourceRun, mode: "calc", label: "错题来源样本", settings: "快速", amount: 3, position: 2, started: mistake.at } };
+  const sourceEntries = [
+    { ...withSource, id: "source-other-correct", selected: withSource.question.answer, run: { ...withSource.run, position: 1 } },
+    withSource,
+    { ...withSource, id: "source-later-correct", selected: withSource.question.answer,
+      at: mistake.at + 1, run: { ...withSource.run, position: 3 } },
+  ];
+  await js(`import("./learning.js").then(model => model.storeAttempts(${JSON.stringify(sourceEntries)}))`);
   await page("mistakes");
   await call("Page.reload", { ignoreCache: false });
+  await exist(removeMistake);
+  assert.equal(await js(`!!${q(removeMistake)}.closest("li").querySelector('a[href^="#detail/"]')`), false);
+  await click('[data-filter="resolved"]');
+  const sourceLink = `a[href="#detail/${encodeURIComponent(sourceRun)}/${sourceId}"]`;
+  assert.equal(await contents(sourceLink), "查看原练习");
+  const savedTop = await js(`(() => {
+    const link = ${q(sourceLink)};
+    window.scrollTo(0, link.closest("li").getBoundingClientRect().top + window.scrollY);
+    return window.scrollY;
+  })()`);
+  assert.ok(savedTop > 0);
+  await click(sourceLink);
+  await exist(".review-card[data-review-source]");
+  assert.match(await contents(".review-card[data-review-source]"), /第 2 题[\s\S]*回答错误/);
+  assert.equal(await js('document.activeElement.matches(".review-card[data-review-source]")'), true);
+  await until(() => js('document.querySelector("[data-review-source]").getBoundingClientRect().top < innerHeight / 2'),
+    "原练习滚动定位到第二题");
+  await js("history.back()");
+  await exist(sourceLink);
+  assert.equal(await js(`document.querySelector('[data-filter="resolved"]').getAttribute("aria-pressed")`), "true");
+  await until(() => js(`Math.abs(window.scrollY - ${savedTop}) <= 2`), "返回恢复错题本滚动位置");
+  assert.equal(await js(`document.activeElement === ${q(sourceLink)}`), true);
+  await click(sourceLink);
+  await click('.config-actions a[href="#mistakes"]');
+  await exist(sourceLink);
+  await click(`[data-action="remove-mistake"][data-id="${sourceId}"]`);
+  await click("[data-confirm-mistake]");
+  await until(() => js(`!${q(sourceLink)}`), "来源错题移出后入口消失");
+  await click('[data-filter="open"]');
+  assert.equal(await contents(removeMistake), "移出错题本");
   await click(removeMistake);
+  assert.match(await contents("#remove-mistake-title"), /移出错题本/);
   await click("[data-close-mistake]");
   assert.equal(await js(`Boolean(${q(removeMistake)})`), true);
   await click(removeMistake);
   await click("[data-confirm-mistake]");
-  assert.equal(await js(`Boolean(${q(removeMistake)})`), false);
+  await until(() => js(`!${q(removeMistake)}`), "错题移除已保存在本机");
   await call("Page.reload", { ignoreCache: false });
   await exist(".records");
   assert.equal(await js(`Boolean(${q(removeMistake)})`), false);
@@ -1457,12 +1508,14 @@ try {
   await click(pickMistake("batch-a"));
   await click(pickMistake("batch-b"));
   assert.equal(await contents(".mistake-selected"), "已选 2 道");
+  assert.equal(await contents(deleteSelected), "移出错题本");
   await click(deleteSelected);
-  assert.match(await contents("dialog[open] h2"), /2 道错题/);
+  assert.match(await contents("dialog[open] h2"), /2 道题移出错题本/);
   await click("[data-close-mistake]");
   assert.equal(await contents(".mistake-selected"), "已选 2 道");
   await click(deleteSelected);
   await click("[data-confirm-mistake]");
+  await until(() => js('!document.querySelector("dialog[open]")'), "批量移除保存完成");
   await call("Page.reload", { ignoreCache: false });
   await exist(".records");
   assert.equal(await js(`Boolean(document.querySelector('[data-id="batch-a"], [data-id="batch-b"]'))`), false);
@@ -1630,6 +1683,15 @@ try {
     (await model.readAttempts()).filter(entry => entry.run?.id === location.hash.split("/")[1])
       .sort((a, b) => a.run.position - b.run.position))`);
   const originalRun = await runEntries();
+  const timedWrong = originalRun.find(entry => entry.selected !== null && entry.selected !== entry.question.answer);
+  assert.ok(timedWrong);
+  await page("mistakes");
+  await click(`a[href="${mixedResult}/${encodeURIComponent(timedWrong.id)}"]`);
+  await exist(".plan-review [data-review-source] details[open]");
+  assert.equal(await contents(".plan-review [data-review-source] .plan-review-number"), String(timedWrong.run.position));
+  await click('.page-heading a[href="#mistakes"]');
+  await exist(`a[href="${mixedResult}/${encodeURIComponent(timedWrong.id)}"]`);
+  await page(mixedResult.slice(1));
   const keyFor = index => originalRun[index].question.key;
   const queueState = () => js(`JSON.parse(localStorage.getItem(Object.keys(localStorage)
     .find(key => key.startsWith("xingce:review-queue:")))).round`);

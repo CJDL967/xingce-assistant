@@ -67,9 +67,9 @@ export function cloudFixture() {
     if (url.pathname === "/rest/v1/xingce_sync_records") {
       pulls++;
       const cursor = Number(url.searchParams.get("revision").slice(3));
-      const onlyDrafts = url.searchParams.get("id") === "like.draft.*";
+      const prefix = /^like\.(draft|mistake|activity-removed)\.\*$/.exec(url.searchParams.get("id"))?.[1];
       return reply(200, [...stored.values()].filter(row => row.revision > cursor &&
-          (!onlyDrafts || row.kind === "preference" && row.id.startsWith("draft.")))
+          (!prefix || row.kind === "preference" && row.id.startsWith(`${prefix}.`)))
         .sort((first, second) => first.revision - second.revision).slice(0, Number(url.searchParams.get("limit")))
         .map(({ runRef, ...row }) => runRef ? { ...row, body: restoreAttempt(row.body, groups.get(runRef)) } : row));
     }
@@ -636,4 +636,132 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   const savedAfter = await ids();
   assert.ok(savedBefore.every(id => savedAfter.includes(id)));
   console.log("通过 · 草稿删除可取消，离线删除刷新保留，联网后双端移除，历史与另存的独立题组保留");
+
+  const wrong = (key, id = key) => js(`(async () => {
+    const { generateQuestion } = await import("./questions.js");
+    const { storeAttempts } = await import("./learning.js");
+    const question = { ...generateQuestion("toFraction"), key: ${JSON.stringify(key)} };
+    const selected = question.options.find(option => option !== question.answer);
+    const at = Date.now();
+    await storeAttempts([{ id: ${JSON.stringify(id)}, question, at, elapsed: 1000, selected }]);
+    return at;
+  })()`);
+  const wrongButton = id => `[data-action="remove-mistake"][data-id="${id}"]`;
+  const removedInList = id => until(() => js(`!document.querySelector('${wrongButton(id)}')`), `${id} 已从错题本移除`);
+  const localOnly = "v74-local-removal";
+  const sharedWrong = "v75-synced-removal";
+  const legacyAt = await wrong(localOnly);
+  await wrong(sharedWrong);
+  await js(`localStorage.setItem("xingce:removed-mistakes:" + location.pathname, ${JSON.stringify(JSON.stringify({ [localOnly]: legacyAt }))})`);
+  await until(() => fixture.records.has(`attempt:${localOnly}`) && fixture.records.has(`attempt:${sharedWrong}`), "两道原作答已同步");
+  await navigate(0);
+  await js('location.hash = "#mistakes"');
+  await exist(wrongButton(localOnly));
+  await exist(wrongButton(sharedWrong));
+
+  await navigate(1);
+  await js('location.hash = "#stats"');
+  await until(async () => /上次同步/.test(await contents("#stats-sync-status") ?? ""), "学习统计显示上次同步");
+  const metrics = await contents(".metric-grid");
+  await network(true);
+  await js('location.hash = "#mistakes"');
+  await exist(wrongButton(sharedWrong));
+  await removedInList(localOnly);
+  await click(wrongButton(sharedWrong));
+  await click("[data-confirm-mistake]");
+  await removedInList(sharedWrong);
+  assert.ok((await ids()).includes(sharedWrong));
+  await js('location.hash = "#stats"');
+  await exist("#stats-sync-status");
+  assert.equal(await contents(".metric-grid"), metrics);
+  assert.ok(![...fixture.records.values()].some(row => row.id.startsWith("mistake.")));
+
+  const offlineAnswer = "v75-offline-stat-attempt";
+  await wrong(offlineAnswer);
+  await until(async () => /待上传 1 条学习记录/.test(await contents("#stats-sync-status") ?? ""), "学习统计显示离线记录待上传");
+  await call("Page.reload", { ignoreCache: false });
+  await until(async () => /上次同步.*待上传 1 条学习记录/.test(await contents("#stats-sync-status") ?? ""), "离线重开保留同步时间和待上传数");
+  await network(false);
+  await until(() => fixture.records.has(`attempt:${offlineAnswer}`) &&
+    [...fixture.records.values()].some(row => row.id.startsWith("mistake.") && row.body?.id === sharedWrong), "重连补传作答和新版移除");
+  await until(async () => /上次同步/.test(await contents("#stats-sync-status") ?? "") &&
+    !/待上传/.test(await contents("#stats-sync-status") ?? ""), "补传后清除提示");
+  assert.ok(![...fixture.records.values()].some(row => row.id.startsWith("mistake.") && row.body?.id === localOnly));
+  assert.ok(fixture.records.get(`attempt:${sharedWrong}`)?.body);
+
+  // Replay the removal if that device's old client had already passed this revision.
+  await network(true);
+  await navigate(0);
+  await js(`(async () => {
+    const { syncState, saveSyncState } = await import("./sync-state.js");
+    const key = "progress:" + location.origin + ":fixture-user";
+    const { mistakeProtocol, ...progress } = await syncState(key);
+    await saveSyncState(key, { ...progress, cursor: ${Math.max(...[...fixture.records.values()].map(row => row.revision))} });
+  })()`);
+  await network(false);
+  await status("已同步");
+  await js('location.hash = "#mistakes"');
+  await exist(wrongButton(localOnly));
+  await removedInList(sharedWrong);
+  assert.ok((await ids()).includes(sharedWrong));
+  await wrong(sharedWrong, "v75-synced-removal-new-miss");
+  await js('window.dispatchEvent(new Event("focus"))');
+  await exist(wrongButton("v75-synced-removal-new-miss"));
+  await until(() => fixture.records.has("attempt:v75-synced-removal-new-miss"), "新一次答错已上传");
+  await navigate(1);
+  await until(async () => (await ids()).includes("v75-synced-removal-new-miss"), "原端收到新答错记录");
+  await js('location.hash = "#mistakes"');
+  await exist(wrongButton("v75-synced-removal-new-miss"));
+  await removedInList(localOnly);
+  console.log("通过 · 本机旧移除不上传、新移除断网补传及旧游标补读，保留历史与统计，再答错双端重收录");
+
+
+  const activityIds = ["v78-text-delete", "v78-rotation-one", "v78-rotation-two"];
+  const activityFixtures = activityIds.map((id, index) => ({
+    id, game: index === 0 ? "text" : "rotate", mode: index === 0 ? "standard" : "level2",
+    score: 4, total: 5, elapsed: 5000, at: 1700000000000 + index, passed: true,
+  }));
+  await js(`import("./activities.js").then(api => api.storeActivities(${JSON.stringify(activityFixtures)}))`);
+  await until(() => activityIds.every(id => fixture.records.has(`activity:${id}`)), "三条训练历史已上传");
+  await navigate(0);
+  await until(async () => { const records = await games(); return activityIds.every(id => records.includes(id)); }, "另一设备已保存这三条训练历史");
+  await navigate(1);
+  await network(true);
+  await js('location.hash = "#mind-history"');
+  const single = '[data-mind="history-delete"][data-value="v78-text-delete"]';
+  await click(single);
+  await click("[data-mind-history-cancel]");
+  await exist(single);
+  await click(single);
+  await click("[data-mind-history-confirm]");
+  await until(async () => !(await games()).includes(activityIds[0]), "单条删除留在本机");
+  await js(`(() => {
+    const select = document.querySelector("[data-mind-filter]");
+    select.value = "rotate";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await click('[data-mind="history-manage"]');
+  await click('[data-mind="history-select-all"]');
+  assert.equal(await contents("#mind-history-selected"), "已选 2 条");
+  await click('[data-mind="history-select-all"]');
+  assert.equal(await contents("#mind-history-selected"), "已选 0 条");
+  await click('[data-mind="history-select-all"]');
+  await click('[data-mind="history-delete-selected"]');
+  await click("[data-mind-history-confirm]");
+  await until(async () => { const remaining = await games(); return activityIds.every(id => !remaining.includes(id)); }, "筛选后批量删除两条图形旋转");
+  await call("Page.reload", { ignoreCache: false });
+  await exist(".mind-history-tools");
+  assert.ok((await games()).includes("grid"));
+  assert.equal(await js(`import("./activities.js").then(api => api.storeActivities(${JSON.stringify(activityFixtures)}))`), 0);
+  assert.ok(![...fixture.records.values()].some(row => row.id.startsWith("activity-removed.")));
+  await network(false);
+  await until(() => [...fixture.records.values()].filter(row => row.id.startsWith("activity-removed.") &&
+    activityIds.includes(row.body.id)).length === 3, "联网后补传三条训练历史删除标记");
+  await navigate(0);
+  await until(async () => { const remaining = await games(); return activityIds.every(id => !remaining.includes(id)); }, "另一设备收到删除");
+  assert.equal(await js(`import("./activities.js").then(api => api.storeActivities(${JSON.stringify(activityFixtures)}, { fromCloud: true }))`), 0);
+  assert.ok((await games()).includes("grid"));
+  console.log("通过 · 思维历史单条删除和取消、按筛选批量删除、断网重开及双端补传，旧备份和迟到成绩不复活");
+
+
 }
