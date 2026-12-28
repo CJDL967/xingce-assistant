@@ -45,6 +45,7 @@ function upgradeAsset(relative, content) {
 
 const types = { ".html": "text/html; charset=utf-8", ".webmanifest": "application/manifest+json",
   ".css": "text/css", ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg" };
+const upgradeRequests = new Map();
 const server = createServer(async (request, response) => {
   const requestURL = new URL(request.url, `http://${request.headers.host}`);
   const { pathname } = requestURL;
@@ -62,6 +63,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
+  if (scope === upgradePrefix) upgradeRequests.set(relative, (upgradeRequests.get(relative) ?? 0) + 1);
   try {
     if (relative === "sync-config.js" && cloudScopes.includes(scope)) {
       response.writeHead(200, { "Content-Type": types[".js"], "Cache-Control": "no-store" });
@@ -226,6 +228,9 @@ try {
   assert.equal(manifest.errors?.length, 0);
   const manifestData = JSON.parse(manifest.data);
   assert.equal(manifestData.start_url, "./");
+  const largeIcons = manifestData.icons.filter(icon => icon.sizes === "512x512");
+  assert.equal(largeIcons.length, 1);
+  assert.deepEqual(largeIcons[0].purpose.split(" ").sort(), ["any", "maskable"]);
   const themeTokens = () => js(`(() => {
     const style = getComputedStyle(document.documentElement);
     return Object.fromEntries(["bg", "surface", "muted-surface", "ink", "muted", "accent", "on-accent", "active",
@@ -2022,9 +2027,19 @@ try {
   await until(async () => (await contents("#update-status")).includes("当前离线"), "离线时提示检查状态");
   await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await until(() => js("navigator.onLine"), "浏览器恢复在线");
+  const mainIcon = "assets/icon-512.png";
+  const missingIcon = "assets/apple-touch-icon.png";
+  const countRequest = relative => upgradeRequests.get(relative) ?? 0;
+  const [mainRequests, missingRequests, styleRequests] = [mainIcon, missingIcon, "styles.css"].map(countRequest);
+  const activeCache = `xingce-assistant:${upgradeURL}:${currentVersion}`;
+  assert.equal(await js(`caches.open(${JSON.stringify(activeCache)}).then(cache =>
+    cache.delete(${JSON.stringify(new URL(missingIcon + "?v=63", upgradeURL).href)}))`), true);
   release = nextVersion;
   await click('[data-action="check-update"]');
   await until(async () => (await contents("#update-status")).includes(`新版 ${nextVersion} 已准备好`), "手动检查发现新版");
+  assert.equal(countRequest(mainIcon), mainRequests, "版本未变的安装图标直接复用");
+  assert.equal(countRequest(missingIcon), missingRequests + 1, "旧离线包缺失的安装图标会补下载");
+  assert.ok(countRequest("styles.css") > styleRequests, "新版样式从服务器读取");
   await exist("#update-notice:not([hidden])");
   assert.equal(await upgradeVersion(), currentVersion);
   await click("#update-notice button");
