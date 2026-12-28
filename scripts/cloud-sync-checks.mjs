@@ -411,8 +411,9 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await status("已同步");
   console.log("通过 · 旧版容量接口兼容，同步表占用拆分、90% 备份入口及额度恢复后补传");
 
-  const draftRow = (slot, id) => [...fixture.records.values()].find(row =>
-    row.id.startsWith("draft.slot.") && row.body?.slot === slot && row.body.draft?.id === id);
+  const draftRow = (slot, id) => [...fixture.records.values()]
+    .filter(row => row.id.startsWith("draft.") && row.body?.slot === slot && row.body.draft?.id === id)
+    .sort((a, b) => b.revision - a.revision)[0];
   const localRound = () => js('JSON.parse(localStorage.getItem("xingce:round-draft:" + location.pathname))?.round');
   const roundPosition = index => until(async () => (await contents(".training-title span")) === `${index} / 10`, `第 ${index} 题`);
   const typeAnswer = async (explicit) => {
@@ -431,8 +432,17 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await click(".practice-more summary");
   await click('[name="amount"][value="10"]');
   await click('[name="pace"][value="manual"]');
-  await network(true);
   await click('[data-m="start"]');
+  await roundPosition(1);
+  const blank = await localRound();
+  await js('location.hash = "#home"');
+  await until(() => js(`!!document.querySelector('[data-draft-group="round.${blank.id}"]')`), "空白题组保留本机入口");
+  await js('location.hash = "#settings"');
+  await click('[data-action="sync-now"]');
+  await until(async () => /已同步/.test(await contents("#sync-status") ?? ""), "空白题组同步检查完成");
+  assert.equal(draftRow("round", blank.id), undefined);
+  await network(true);
+  await js('location.hash = "#round"');
   await roundPosition(1);
   for (let index = 1; index <= 4; index++) {
     await typeAnswer();
@@ -460,11 +470,14 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await call("Page.reload", { ignoreCache: false });
   await exist("#sync-status");
   await js('location.hash = "#home"');
-  const remoteRound = '.home-resume a[data-resume-draft$=".round"]';
+  const remoteRound = '.cloud-draft-group a[data-resume-draft$=".round"]';
   await until(async () => /4\/10/.test(await contents(remoteRound) ?? ""), "第二台设备看到四题进度");
   await network(true);
   await call("Page.reload", { ignoreCache: false });
   await exist(remoteRound);
+  assert.equal(await js('document.querySelector(".cloud-draft-group").open'), false);
+  await click(".cloud-draft-group summary");
+  assert.equal(await js('document.querySelector(".cloud-draft-group").open'), true);
   await click(remoteRound);
   await roundPosition(5);
   const resumed = await localRound();
@@ -488,11 +501,16 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await navigate(0);
   await until(async () => (await ids()).includes(`${phoneDraft.id}:10`), "第一台设备收到完整练习");
   await js('location.hash = "#home"');
-  assert.equal(await js(`[...document.querySelectorAll("[data-resume-draft]")].some(a =>
-    a.textContent.includes("其他设备") && a.textContent.includes("基础计算"))`), false);
-  console.log("通过 · 第一台设备离线答四题，刷新保留，重连后第二台设备离线从原题组第五题续练，交卷回传并保留被切换草稿");
-
+  const finishedGroup = `[data-draft-group="round.${phoneDraft.id}"]`;
+  await until(() => js(`!document.querySelector('${finishedGroup}')`), "旧设备隐藏已完成题组");
+  await call("Page.reload", { ignoreCache: false });
+  await exist(".home-daily");
+  assert.equal(await js(`Boolean(document.querySelector('${finishedGroup}'))`), false);
   await js('location.hash = "#calc"');
+  await exist('[data-m="start"]');
+  assert.equal(await js('Boolean(document.querySelector(".config-actions a[href=\\"#round\\"]"))'), false);
+  console.log("通过 · 空白题组留本机；离线答四题后补传，另一端离线从第五题续练，交卷后旧版入口消失");
+
   await click('[data-m="start"]');
   const replaceRound = 'dialog [data-m="confirm-new"]';
   if (await js(`Boolean(document.querySelector(${JSON.stringify(replaceRound)}))`)) await click(replaceRound);
@@ -524,8 +542,12 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
 
   await navigate(1);
   await js('location.hash = "#home"');
-  const conflicting = `${remoteRound}:has(.resume-label)`;
-  await until(async () => /另存继续/.test(await contents(conflicting) ?? ""), "两份进度分开显示");
+  const conflict = `[data-draft-conflict="round.${shared.id}"]`;
+  await until(async () => /2 份不同进度/.test(await contents(`${conflict} summary`) ?? ""), "同一题组内保留两份离线进度");
+  assert.equal(await js(`document.querySelectorAll('[data-draft-group="round.${shared.id}"]').length`), 1);
+  await click(`${conflict} summary`);
+  const conflicting = `${conflict} [data-resume-draft]`;
+  await until(async () => /另存继续/.test(await contents(conflicting) ?? ""), "分歧版本可选");
   await click(conflicting);
   await roundPosition(3);
   const copied = await localRound();
@@ -562,6 +584,10 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
     draftRow("mixed", timed.id)?.body.draft.deadline === timed.deadline, "同步数字推理、一表通算及限时草稿");
   await navigate(0);
   await js('location.hash = "#home"');
+  await exist(".cloud-draft-group");
+  await until(() => js('Number(document.querySelector(".cloud-draft-group > summary .cloud-draft-count").textContent.split(" ")[0]) >= 3'),
+    "同步草稿分组按题组计数");
+  await click(".cloud-draft-group summary");
   await click('[data-resume-draft$=".reasoning"]');
   await exist('[data-reason="choice"]');
   const restoredReasoning = await readDraft("reasoning-draft", ".session");
@@ -579,4 +605,35 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   assert.deepEqual([restoredTimed.id, restoredTimed.index, restoredTimed.deadline, restoredTimed.items[0].skipped],
     [timed.id, timed.index, timed.deadline, true]);
   console.log("通过 · 跨端恢复数字推理题组、一表通算数据和输入，以及限时组原截止时间");
+
+  const deleteGroup = `[data-draft-group="round.${shared.id}"]`;
+  const savedBefore = await ids();
+  await js('location.hash = "#home"');
+  await exist(deleteGroup);
+  const conflictSummary = `${deleteGroup} summary`;
+  if (await js(`Boolean(document.querySelector('${conflictSummary}'))`)) await click(conflictSummary);
+  const deleteDraft = `${deleteGroup} [data-remove-draft]`;
+  await click(deleteDraft);
+  await click("[data-cancel-draft]");
+  await exist(deleteGroup);
+  assert.equal(fixture.records.has(`preference:draft.end.${shared.id}`), false);
+  await network(true);
+  await click(deleteDraft);
+  await click("[data-confirm-draft]");
+  assert.equal(await js(`Boolean(document.querySelector('${deleteGroup}'))`), false);
+  await call("Page.reload", { ignoreCache: false });
+  await exist(".home-daily");
+  assert.equal(await js(`Boolean(document.querySelector('${deleteGroup}'))`), false);
+  assert.ok((await ids()).includes(savedBefore[0]));
+  await network(false);
+  await until(() => fixture.records.get(`preference:draft.end.${shared.id}`)?.body.discarded === true &&
+    ![...fixture.records.values()].some(row => row.body?.draft?.id === shared.id), "联网后同步删除并清空云端草稿内容");
+  await navigate(1);
+  await js('location.hash = "#home"');
+  const independentGroup = `[data-draft-group="round.${copied.id}"]`;
+  await exist(independentGroup);
+  await until(() => js(`!document.querySelector('${deleteGroup}')`), "另一台设备隐藏已删除组");
+  const savedAfter = await ids();
+  assert.ok(savedBefore.every(id => savedAfter.includes(id)));
+  console.log("通过 · 草稿删除可取消，离线删除刷新保留，联网后双端移除，历史与另存的独立题组保留");
 }

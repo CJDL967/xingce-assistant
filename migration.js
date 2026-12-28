@@ -131,7 +131,7 @@ function loadTableDraft(raw) {
   } catch { return {}; }
 }
 
-export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts, changed }) {
+export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts, changed, draftClosed }) {
   const pref = loadPreferences();
   const top = (title, detail, back = "home") => heading(title, detail, back);
   const notation = text => formatMathText(text, escape);
@@ -201,6 +201,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   function resumeDraft(page) {
     const queue = page === "review-queue";
     const snapshot = queue ? reviewDraft : draft;
+    if (draftClosed(snapshot) && !(round?.queue && round.saved && round.id === snapshot?.id)) {
+      round = undefined;
+      return;
+    }
     if (round && Boolean(round.queue) === queue && (!round.saved || queue && round.id === snapshot?.id)) return;
     round = snapshot && { ...snapshot, answeredAt: undefined,
       startTick: document.hidden || snapshot.choice !== undefined ? null : performance.now() };
@@ -228,7 +232,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const values = pref[page];
     const practical = page === "practical";
     const calc = page === "calc";
-    const resumable = draft?.mode === page;
+    const resumable = draft?.mode === page && !draftClosed(draft);
     const oneTable = page === "fill" && values.selected === "comprehensive";
     const header = top(titles[page], !calc && !practical ? "公式估算、比较与一表通。" : "");
     const cards = keys => `<div class="preset-grid">${keys.map(key => {
@@ -367,7 +371,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   }
 
   function startNew(mode, recipe, prepared) {
-    if (draft) {
+    if (draft && !draftClosed(draft)) {
       show("新开一组练习？", `<p>当前还有未完成的${titles[draft.mode]}，已答 ${draft.entries.length} / ${draft.config.amount} 题。新开一组会替换这份进度。</p>
         ${errorSlot}<div class="action-row">${btn("confirm-new", "新开一组", "primary", `data-value="${mode}"`)}${btn("close", "取消", "secondary", "autofocus")}</div>`, { recipe, prepared });
     } else {
@@ -390,7 +394,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   function startReview(questions, label, back) {
     if (!questions.length) return notify("当前没有可复练的题。");
-    if (reviewDraft && !reviewDraft.saved) {
+    if (reviewDraft && !reviewDraft.saved && !draftClosed(reviewDraft)) {
       show("有一组复练尚未完成", `<p>已答 ${reviewDraft.entries.length} / ${reviewDraft.config.amount} 题。</p>
         <div class="action-row">${link("review-queue", "继续原复练", "primary")}
         ${btn("replace-review", "开始新复练")}${btn("close", "取消")}</div>`, { questions, label, back });
@@ -642,6 +646,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   async function finish(back = false) {
     if (!round || round.saving || round.saved) return;
+    if (draftClosed(round)) return message("这组练习已在其他设备交卷。");
     round.saving = true;
     try {
       await storeAttempts(round.entries);
@@ -796,7 +801,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   }
 
   function tablePage() {
-    if (!table) {
+    if (!table || !table.confirmed && draftClosed(table)) {
       table = tableModes.random = newTable("random");
       saveTableDraft();
     }
@@ -873,6 +878,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     }
     const state = table;
     if (state.confirmed || state.saving) return;
+    if (draftClosed(state)) return message("这组练习已在其他设备交卷。");
     if (!state.submittedAt) {
       if (isGuidedTable() && !saveTableInput(true) && elementInput().value.trim()) {
         return reportInvalidAnswer(elementInput());

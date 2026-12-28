@@ -777,14 +777,17 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       ${s.mixed ? btn("rotation-submit", "交卷") : ""}${["schulte", "rolling", "memory"].includes(game) ? btn("restart", "重新训练") : ""}
       ${quizGames.includes(game) && s.feedback !== undefined && game !== "stroop" && (!sequenceGames.includes(game) || s.level) ? btn("quiz-next", "继续", "primary") : ""}
       ${!["guess", "sudoku", "rotate"].includes(game) ? btn("end", "结束训练", "secondary", s.pending ? "disabled" : "") : ""}</div>`;
-    return `<div class="training migrated-training mind-training${game === "guess" || sequenceGames.includes(game) ? " mind-number-training" : ""}${s.back ? " nback-training" : ""}${game === "rotate" ? " rotation-training" : ""}"><header class="training-toolbar glass">
+    const next24 = s.locked && !s.done && game === "twentyfour" ?
+      `<div class="action-row compact-continue">${btn("next-24", "下一题", "primary")}</div>` : "";
+    const question = s.done ? body : `<div class="mind-stage">${body}</div>
+      <div class="mind-dock">${status}${undo}${next24}${tools}</div>`;
+    return `<div class="training migrated-training mind-training${game === "guess" || sequenceGames.includes(game) ? " mind-number-training" : ""}${s.back ? " nback-training" : ""}${game === "rotate" ? " rotation-training" : ""}${s.done ? "" : " mind-active"}" data-mind-game="${game}"><header class="training-toolbar glass">
       <a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>
       <div class="training-title"><h1 tabindex="-1">${mindNames[game]}</h1>${modeLabel(game, s.mode, s.settings) ? `<span>${modeLabel(game, s.mode, s.settings)}</span>` : ""}</div>
       ${btn("rules", "玩法", "tool-button focus-toggle", 'aria-haspopup="dialog"')}
       </header>
-      <section class="surface drill">${scoreboard(s)}${body}${status}${undo}
-      ${s.locked && !s.done && game === "twentyfour" ? `<div class="action-row compact-continue">${btn("next-24", "下一题", "primary")}</div>` : ""}
-      ${result}${tools}${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}</section></div>`;
+      <section class="surface drill">${scoreboard(s)}${question}
+      ${result}${["schulte", "rolling"].includes(game) ? bestLines(s) : ""}</section></div>`;
   }
 
   function history() {

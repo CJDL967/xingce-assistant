@@ -32,7 +32,7 @@ function storePrefs(values) {
   } catch { /* Training also works without saved preferences. */ }
 }
 
-export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, savePreset, reviewActions, changed }) {
+export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, savePreset, reviewActions, changed, draftClosed }) {
   const notation = text => formatMathText(text, escape);
   const pref = getPrefs();
   const slot = openDraftSlot(draftKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
@@ -75,6 +75,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   window.addEventListener("pagehide", pause);
 
   function config() {
+    const resumable = session && !draftClosed(session);
     return `${heading("数字推理专项", "", "home")}
       <section class="surface config-panel"><div class="selection-heading"><h2>题型 · 10 题</h2>${controls()}</div>
       <div class="preset-grid">${Object.entries(reasoningTypes).map(([id, label]) => `<label class="reason-type">
@@ -83,8 +84,8 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
       <div class="practice-switches">${preferenceSwitch("reason-pen", "触控笔模式", pref.pen, "data-reason-pen")}</div></details>
       ${ruleNote("题目生成和十题结算为网页规则。原端完整题库、排序与结算待核验。")}</section>
       <div class="config-actions glass"><div class="action-row">
-      ${session ? `<a class="primary" href="#reasoning-run">继续练习 ${session.entries.length}/10</a>` : ""}
-      ${pref.selected.length ? btn("start", session ? "新开一组" : "开始练习", session ? "secondary" : "primary") + btn("save-preset", "保存预设") : ""}
+      ${resumable ? `<a class="primary" href="#reasoning-run">继续练习 ${session.entries.length}/10</a>` : ""}
+      ${pref.selected.length ? btn("start", resumable ? "新开一组" : "开始练习", resumable ? "secondary" : "primary") + btn("save-preset", "保存预设") : ""}
       <a class="secondary" href="#history/reasoning">练习历史</a></div></div>`;
   }
 
@@ -107,7 +108,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   }
 
   function launch(recipe) {
-    if (session) {
+    if (session && !draftClosed(session)) {
       replacement = recipe;
       showDialog("新开一组数字推理？", `当前已答 ${session.entries.length} / 10 题，开启新题组将替换未完成的进度。`,
         btn("start-replacement", "新开一组", "primary") + btn("dismiss", "取消"));
@@ -130,7 +131,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   }
 
   function run() {
-    if (!session) return heading("综合训练", "请先选择题型。", "reasoning");
+    if (!session || draftClosed(session)) return heading("综合训练", "请先选择题型。", "reasoning");
     const { index, questions, selection, hotkeys: keys, ink, reveal, saving } = session;
     const question = questions[index];
     const entry = session.entries[index];
@@ -185,6 +186,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
   async function confirm() {
     const active = session;
     if (!active || active.saving || active.selection === undefined || active.entries[active.index]) return;
+    if (draftClosed(active)) return notify("这组练习已在其他设备交卷。");
     active.saving = true;
     const question = active.questions[active.index];
     const entry = { id: `${active.id}:${active.index + 1}`, at: Date.now(), elapsed: Math.round(elapsed()),

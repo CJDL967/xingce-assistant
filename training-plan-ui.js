@@ -38,7 +38,7 @@ function readDrafts(raw) {
   return {};
 }
 
-export function createTrainingPlan({ view, escape, time, icon, panelSymbol, heading, openModal, preferenceChoices, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed, deferTimedSettlement }) {
+export function createTrainingPlan({ view, escape, time, icon, panelSymbol, heading, openModal, preferenceChoices, material, notify, render, savePreset, reviewActions, answerRangeText, attempts, changed, deferTimedSettlement, draftClosed }) {
   const slot = openDraftSlot(storageKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
   const drafts = readDrafts(slot.read());
   let round;
@@ -82,7 +82,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     const mine = practiceRuns(attempts(), mode);
     const current = settings[mode];
     const { finished, focus } = daily ? dailyRecommendation(attempts()) : {};
-    const underway = drafts[mode];
+    const underway = draftClosed(drafts[mode]) ? undefined : drafts[mode];
     return `${heading(trainingModes[mode], daily ? "优先练薄弱题型，可随时暂停。" :
       "百化分、分化百、四则速算与资料计算混合出题。计时开始后，到时自动交卷。", "home")}
       <section class="surface plan-panel${daily ? " daily-plan-panel" : ""}">
@@ -131,7 +131,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
   }
 
   function questionScreen() {
-    if (!round) return `${heading("继续练习", undefined, "home")}<p>暂无未提交的练习。</p>`;
+    if (!round || draftClosed(round)) return `${heading("继续练习", undefined, "home")}<p>暂无未提交的练习。</p>`;
     if (round.mode === "mixed" && Date.now() >= round.deadline && deferTimedSettlement(round)) {
       return `${heading("限时计算", undefined, "home")}<p>这组练习已在其他设备继续。可返回首页查看同步进度。</p>`;
     }
@@ -312,7 +312,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
   }
 
   async function settle(expired = false, state = round) {
-    if (!state || saving.has(state.id)) return;
+    if (!state || saving.has(state.id) || draftClosed(state)) return;
     if (state.mode === "mixed" && deferTimedSettlement(state)) {
       if (round === state && active) notify("这组练习已在其他设备继续，请从首页选择要保存的进度。");
       return;
@@ -426,7 +426,7 @@ export function createTrainingPlan({ view, escape, time, icon, panelSymbol, head
     if (!Object.hasOwn(trainingModes, mode) || !Object.hasOwn(trainingLengths, options?.minutes) ||
         !Object.hasOwn(trainingLevels, options?.level)) return notify("无法打开这个练习预设。");
     const { minutes, level } = options;
-    const underway = drafts[mode];
+    const underway = draftClosed(drafts[mode]) ? undefined : drafts[mode];
     if (!underway) return start(mode, minutes, level);
     replacement = { minutes, level };
     const modal = openModal("plan-replace", "开始新的一组？", `<p>当前未完成的练习会被替换。</p><div class="action-row">

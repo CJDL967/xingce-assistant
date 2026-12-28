@@ -590,7 +590,14 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     const question = await box(".rotation-training .drill");
     assert.equal(toolbar.x, question.x, `图形旋转左边缘对齐（${metrics.width}px）`);
     assert.equal(toolbar.width, question.width, `图形旋转顶栏与题卡等宽（${metrics.width}px）`);
-    assert.equal(await fitsViewport(`${mind("quiz")}[data-value="3"]`), true);
+    const lastAnswer = `${mind("quiz")}[data-value="3"]`;
+    assert.equal(await fitsViewport(lastAnswer), true);
+    assert.ok(metrics.height - question.y - question.height <= 30, `题卡延伸至屏幕下方（${metrics.width}px）`);
+    const before = await box(lastAnswer);
+    await runAction("quiz", 0);
+    assert.deepEqual(await box(lastAnswer), before, `答题反馈出现时选项位置稳定（${metrics.width}px）`);
+    assert.equal(await fitsViewport(mind("quiz-next")), true);
+    await quizContinue();
   }
 
   async function checkRotationSheet(expected) {
@@ -747,6 +754,34 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await page("mind-history");
   await textMatch(".history-list, main", /闪电心算/, "新版成绩可在历史查看");
   console.log("通过 · 9×9 数独操作、闪电心算三类十屏流程、瞬间记忆七档、斯特鲁普九档入口及配对、图形旋转大图分解五题、多组匹配 8 组和离线成绩");
+
+  for (const metrics of [{ width: 1440, height: 900, mobile: false }, smallPhone]) {
+    await call("Emulation.setDeviceMetricsOverride", { deviceScaleFactor: 1, ...metrics });
+    for (const [game, mode, control] of [
+      ["schulte", "3", ".mind-countdown"],
+      ["rolling", undefined, tile(15)],
+      ["text", undefined, '.spot-grid button:last-child'],
+      ["sudoku", undefined, mind("sudoku-check")],
+      ["guess", undefined, mind("guess-check")],
+      ["twentyfour", undefined, mind("hint")],
+      ["memory", "3", tile(8)],
+      ["flash", "level1", ".mind-stage .primary"],
+      ["nback", "2", mind("back-answer")],
+      ["span", "forward", ".flash-number"],
+      ["stroop", "standard", mind("quiz")],
+      ["rotate", "level2", '.rotation-choices button:last-child'],
+    ]) {
+      if (game === "sudoku") {
+        await page("mind/sudoku");
+        await click('[data-sudoku-start] button[type="submit"]');
+      } else await launch(game, mode);
+      await exist(control);
+      const card = await box(".mind-active .drill");
+      assert.ok(metrics.height - card.y - card.height <= 30, `${game} 题卡接近视口底部（${metrics.width}px）`);
+      assert.equal(await fitsViewport(control), true, `${game} 主要答题操作在首屏（${metrics.width}px）`);
+    }
+  }
+  console.log("通过 · 思维训练 12 项高屏和小屏纵向布局，图形旋转答前答后选项同位");
 
   await page("reasoning");
   await click('a[href="#reasoning-run"].primary');

@@ -10,7 +10,7 @@ import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "./
 import { generateQuestion, topics } from "./questions.js";
 import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { createCloudSync } from "./sync.js";
-import { archiveDraft, compareDrafts, completedLocalDraftCards, copyDraft, deferDraftSettlement, draftCards, localDraft, removeDraftArchive } from "./draft-sync.js";
+import { archiveDraft, compareDrafts, copyDraft, deferDraftSettlement, discardSyncedDraft, draftGroups, isClosedDraft, isDiscardedDraft, localDraft, managedDraftRoutes, removeDraftArchive } from "./draft-sync.js";
 import { syncProject } from "./sync-config.js";
 
 const view = document.querySelector("#view");
@@ -239,20 +239,56 @@ function resumeCountdown(deadline) {
   return `剩 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function resumeCard(item) {
+  const details = [item.versionLabel ?? (item.archive ? "本机保留的草稿" : ""), item.needsCopy ? "独立进度" : "",
+    item.hasInput ? "有未提交输入" : ""].filter(Boolean).join(" · ");
+  return `<a class="surface resume-card" href="${item.href}"${item.id ? ` data-resume-draft="${escape(item.id)}"` : ""}>
+      <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}
+        ${details ? `<small>${details}</small>` : ""}</span>
+      <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span>
+        ${item.deadline ? `<time data-resume-deadline="${item.deadline}">${resumeCountdown(item.deadline)}</time>` : ""}<progress
+        aria-label="本组已作答题数" value="${item.answered}" max="${item.amount}"></progress></span>
+      <span class="resume-label">${item.submitted ? "查看" : item.needsCopy ? "另存继续" : "继续"} ${icon("arrow")}</span>
+    </a>`;
+}
+
+function resumeGroups(groups, openConflicts) {
+  if (!groups.length) return "";
+  return `<ul class="home-resume" aria-label="可继续的练习">${groups.map(group => {
+    if (!group.id) return `<li>${resumeCard(group.choices[0])}</li>`;
+    const remove = `<button class="draft-remove" type="button" data-remove-draft="${escape(group.id)}"
+      aria-label="删除${escape(group.title)}草稿">删除</button>`;
+    if (group.choices.length === 1) return `<li class="resume-manage" data-draft-group="${escape(group.id)}">
+      ${resumeCard(group.choices[0])}${remove}</li>`;
+    return `<li data-draft-group="${escape(group.id)}"><details class="draft-conflict surface" data-draft-conflict="${escape(group.id)}"
+      ${openConflicts.has(group.id) ? "open" : ""}><summary><span class="resume-symbol">${icon("clock")}</span>
+      <strong>${escape(group.title)}</strong><span class="cloud-draft-count">${group.choices.length} 份不同进度</span>${icon("arrow")}</summary>
+      <ul class="home-resume">${group.choices.map((item, index) => `<li>${resumeCard({ ...item,
+        versionLabel: item.local ? "本机进度" : item.archive ? "本机保留的进度" : `同步进度 ${index + 1}` })}</li>`).join("")}</ul>
+      <div class="draft-conflict-actions">${remove}</div>
+    </details></li>`;
+  }).join("")}</ul>`;
+}
+
 function home() {
   const today = dayKey(new Date());
   const practiced = attempts.filter(item => item.selected !== null && dayKey(new Date(item.at)) === today).length;
   const { focus, finished } = dailyRecommendation(attempts);
   const quick = ["toFraction", "toPercent"];
-  const completedDrafts = completedLocalDraftCards(syncedDrafts, attempts);
+  const groups = draftGroups(syncedDrafts);
+  const cloudDrafts = groups.filter(group => !group.hasLocal && group.choices.every(item => !item.archive));
+  const local = groups.filter(group => !cloudDrafts.includes(group));
+  const cloudDraftsOpen = view.querySelector(".cloud-draft-group")?.open;
+  const openConflicts = new Set([...view.querySelectorAll("[data-draft-conflict][open]")].map(item => item.dataset.draftConflict));
+  const managedRoutes = managedDraftRoutes();
   const pending = [
     ...trainingPlan.pendingRounds(),
     migration.pendingRound(),
     migration.pendingReview(),
     migration.pendingTable(),
     reasoning.pendingRound(),
-  ].filter(item => item && !completedDrafts.some(completed => completed.href === item.href))
-    .concat(draftCards(syncedDrafts), completedDrafts.flatMap(item => item.cards));
+  ].filter(item => item && (item.submitted || !managedRoutes.includes(item.href)))
+    .map(item => ({ choices: [item] }));
   return `
     <header class="dashboard-head">
       <h1 tabindex="-1">学习工作台</h1>
@@ -271,15 +307,12 @@ function home() {
       </div>
     </section>
     ${memoryShortcut()}
-    ${pending.length ? `<ul class="home-resume" aria-label="可继续的练习">${pending.map(item => `<li>
-      <a class="surface resume-card" href="${item.href}"${item.id ? ` data-resume-draft="${escape(item.id)}"` : ""}>
-        <span class="resume-symbol">${icon("clock")}</span><span class="resume-title">${escape(item.title)}${item.id ?
-          `<small>${item.archive ? "本机保留的草稿" : "其他设备"}${item.needsCopy ? " · 独立进度" : ""}</small>` : ""}</span>
-        <span class="resume-progress"><span>${item.answered}/${item.amount} 题</span>
-          ${item.deadline ? `<time data-resume-deadline="${item.deadline}">${resumeCountdown(item.deadline)}</time>` : ""}<progress
-          aria-label="本组已作答题数" value="${item.answered}" max="${item.amount}"></progress></span>
-        <span class="resume-label">${item.submitted ? "查看" : item.needsCopy ? "另存继续" : "继续"} ${icon("arrow")}</span>
-      </a></li>`).join("")}</ul>` : ""}
+    ${resumeGroups([...local, ...pending], openConflicts)}
+    ${cloudDrafts.length ? `<details class="cloud-draft-group surface" ${cloudDraftsOpen ? "open" : ""}>
+      <summary><span class="resume-symbol">${icon("clock")}</span><strong>跨设备草稿</strong>
+        <span class="cloud-draft-count">${cloudDrafts.length} 份</span>${icon("arrow")}</summary>
+      ${resumeGroups(cloudDrafts, openConflicts)}
+    </details>` : ""}
     </div>
     <section class="quick-panel" aria-labelledby="quick-title">
       <h2 id="quick-title">换算速练</h2>
@@ -894,6 +927,10 @@ channel?.addEventListener("message", () => refreshAttempts());
 const trainingContext = {
   view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
+  // Remote completion blocks stale editing. Local completion can still
+  // replay an idempotent save after interruption.
+  draftClosed: draft => isDiscardedDraft(draft, syncedDrafts) ||
+    isClosedDraft(draft, syncedDrafts, {}) && !isClosedDraft(draft, {}),
   deferTimedSettlement: draft => deferDraftSettlement("mixed", draft, syncedDrafts),
   async changed() {
     await refreshAttempts(false);
@@ -905,17 +942,39 @@ const reasoning = createReasoning(trainingContext);
 const mind = createMind(trainingContext);
 const trainingPlan = createTrainingPlan(trainingContext);
 view.addEventListener("click", async event => {
+  const remove = event.target.closest("[data-remove-draft]");
+  if (remove) {
+    const group = draftGroups(syncedDrafts).find(item => item.id === remove.dataset.removeDraft);
+    if (!group) return notify("这份草稿已更新，请在首页重新选择。");
+    const modal = openModal("discard-draft-label", "删除这组草稿？",
+      `<p>「${escape(group.title)}」的所有未提交进度会在各端移除。已交卷的历史会保留。</p>
+      <div class="action-row"><button class="secondary" type="button" autofocus data-cancel-draft>取消</button>
+      <button class="danger-button" type="button" data-confirm-draft>删除草稿</button></div>`);
+    modal.querySelector("[data-cancel-draft]").onclick = () => modal.close();
+    modal.querySelector("[data-confirm-draft]").onclick = () => {
+      try {
+        if (!discardSyncedDraft(group.choices[0].draft.id)) {
+          modal.close();
+          return notify("这组练习已经处理。");
+        }
+      } catch { return notify("暂时无法删除草稿，请重试。"); }
+      modal.close();
+      render();
+      notify("已删除草稿");
+    };
+    return;
+  }
   const link = event.target.closest("[data-resume-draft]");
   if (!link) return;
   event.preventDefault();
-  const candidates = [...draftCards(syncedDrafts), ...completedLocalDraftCards(syncedDrafts, attempts).flatMap(item => item.cards)];
+  const candidates = draftGroups(syncedDrafts).flatMap(group => group.choices);
   const item = candidates.find(entry => entry.id === link.dataset.resumeDraft);
   if (!item) return notify("这份草稿已更新，请在首页重新选择。");
   const { slot, draft } = item;
   const previous = localDraft(slot);
   try {
-    if (previous && !item.id.startsWith("local.") &&
-        (previous.id !== draft.id || !["same", "ahead"].includes(compareDrafts(slot, previous, draft)))) {
+    if (previous &&
+        (previous.id !== draft.id || !["same", "ahead", "parallel"].includes(compareDrafts(slot, previous, draft)))) {
       archiveDraft(slot, previous);
     }
     const state = item.needsCopy ? copyDraft(draft) : { ...draft, handoffFrom: item.device ?? draft.handoffFrom };
