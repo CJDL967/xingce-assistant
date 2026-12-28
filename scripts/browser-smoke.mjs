@@ -373,15 +373,54 @@ try {
     const from = await box(".nav-selection");
     await click('.nav [href="#stats"]');
     await exist('.nav [href="#stats"][aria-current="page"]');
-    assert.equal(await js('document.querySelector(".nav").dataset.selection'), "slide");
-    assert.equal(await js('document.querySelector(".nav-selection").getAnimations().some(animation => animation.transitionProperty === "transform")'), true);
-    assert.equal(await js('document.querySelector("#view").getAnimations().some(animation => animation.effect.getKeyframes().some(frame => frame.opacity === "0.62"))'), true);
+    assert.equal(await js(`(() => {
+      const [pill] = document.querySelector(".nav-selection").getAnimations();
+      const [page] = document.querySelector("#view").getAnimations();
+      return !!pill && !!page && pill.startTime === page.startTime &&
+        pill.effect.getTiming().duration === page.effect.getTiming().duration;
+    })()`), true, "导航滑块和页面共用动画起点和时长");
     await until(navAligned, "滑动后对齐统计入口");
     assert.ok((await box(".nav-selection"))[axis] > from[axis]);
     await click('.nav [href="#home"]');
     await exist('.nav [href="#home"][aria-current="page"]');
     await until(navAligned, "滑回训练入口");
   }
+  const rapid = await js(`(async () => {
+    const pill = document.querySelector(".nav-selection");
+    const view = document.querySelector("#view");
+    const results = [];
+    for (const hash of ["#settings", "#mistakes", "#stats", "#home"]) {
+      await new Promise(resolve => {
+        let before;
+        window.addEventListener("hashchange", () => {
+          const style = getComputedStyle(view);
+          before = { x: pill.getBoundingClientRect().left, opacity: Number(style.opacity),
+            offset: new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform).m41,
+            running: view.getAnimations().length === 1 };
+        }, { once: true, capture: true });
+        window.addEventListener("hashchange", () => {
+          const [slider] = pill.getAnimations();
+          const motions = view.getAnimations();
+          const firstFrame = motions[0].effect.getKeyframes()[0];
+          results.push({ placement: Math.abs(pill.getBoundingClientRect().left - before.x),
+            opacityDelta: before.running ? Math.abs(Number(firstFrame.opacity) - before.opacity) : 0,
+            offsetDelta: before.running ? Math.abs(new DOMMatrixReadOnly(firstFrame.transform).m41 - before.offset) : 0,
+            synced: slider.startTime === motions[0].startTime, count: motions.length });
+          resolve();
+        }, { once: true });
+        document.querySelector('.nav a[href="' + hash + '"]').click();
+      });
+      await new Promise(resolve => setTimeout(resolve, 35));
+    }
+    return results;
+  })()`);
+  for (const { placement, opacityDelta, offsetDelta, synced, count } of rapid) {
+    assert.ok(placement < 1, "连点时滑块从当前位置继续");
+    assert.ok(opacityDelta < .02 && offsetDelta < .2, `连点时页面沿用当前过渡状态（透明度差 ${opacityDelta}，位移差 ${offsetDelta}px）`);
+    assert.equal(synced, true);
+    assert.equal(count, 1);
+  }
+  await until(navAligned, "连点结束后底栏对齐最后一个标签");
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   const touchNav = async (type, hash, offsetY = 0) => {
     const touchPoints = [];
@@ -399,6 +438,11 @@ try {
   await touchNav("touchMove", "settings");
   await touchNav("touchEnd");
   await exist('.nav [href="#settings"][aria-current="page"]');
+  assert.equal(await js(`(() => {
+    const [pill] = document.querySelector(".nav-selection").getAnimations();
+    const [page] = document.querySelector("#view").getAnimations();
+    return !!pill && !!page && pill.startTime === page.startTime;
+  })()`), true, "手指松开后，页面与滑块在同一帧开始");
   await until(navAligned, "从训练拖到设置");
   await touchNav("touchStart", "settings");
   await touchNav("touchMove", "home");

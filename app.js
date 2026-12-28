@@ -44,11 +44,15 @@ document.body.insertAdjacentHTML("beforeend", `<dialog id="analysis-drawer" clas
 const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
 const navigation = layout.querySelector(".nav");
+const navSelection = navigation.querySelector(".nav-selection");
 const navigationLinks = [...navigation.querySelectorAll("a")];
 const mobileNavigation = matchMedia("(max-width: 699px)");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const mainTabs = navigationLinks.map(link => link.hash);
+const tabTiming = { duration: 270, easing: "cubic-bezier(.22, .78, .25, 1)" };
 let navSelectionBox = "";
+let selectionTransition;
+let tabTransition;
 let navGesture;
 let suppressNavClick = false;
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
@@ -811,24 +815,54 @@ function start({ page, key }) {
   session = { key, question, missed, index: 1, focus: true, active: 0, started: document.hidden ? null : performance.now() };
 }
 
-function positionNavSelection(slide = false, selected = navigation.querySelector('[aria-current="page"]')) {
+function animateTabElement(element, keyframes, startTime) {
+  const animation = element.animate(keyframes, tabTiming);
+  if (startTime !== null) animation.startTime = startTime;
+  return animation;
+}
+
+function positionNavSelection(slide = false, startTime = document.timeline.currentTime) {
+  const selected = navigation.querySelector('[aria-current="page"]');
   const navBounds = navigation.getBoundingClientRect();
   if (!selected || !navBounds.width || !navBounds.height) {
+    selectionTransition?.cancel();
     navigation.removeAttribute("data-selection");
+    delete navigation.dataset.dragging;
+    navigation.style.removeProperty("--nav-drag-x");
     navSelectionBox = "";
     return;
   }
+  if (!slide && navigation.hasAttribute("data-dragging")) return;
   const tab = selected.getBoundingClientRect();
-  const x = tab.left - navBounds.left - navigation.clientLeft;
-  const y = tab.top - navBounds.top - navigation.clientTop;
+  const originX = navBounds.left + navigation.clientLeft;
+  const originY = navBounds.top + navigation.clientTop;
+  const x = tab.left - originX;
+  const y = tab.top - originY;
   const box = [x, y, tab.width, tab.height].map(value => `${value}px`);
   const nextBox = box.join(" ");
   if (nextBox === navSelectionBox && !slide) return;
-  navigation.dataset.selection = slide && navSelectionBox ? "slide" : "still";
+  const previous = slide && navSelectionBox && !reduceMotion.matches ? navSelection.getBoundingClientRect() : null;
+  selectionTransition?.cancel();
+  delete navigation.dataset.dragging;
+  navigation.style.removeProperty("--nav-drag-x");
+  navigation.dataset.selection = "";
   for (const [index, property] of ["x", "y", "width", "height"].entries()) {
     navigation.style.setProperty(`--nav-selection-${property}`, box[index]);
   }
   navSelectionBox = nextBox;
+  if (previous) {
+    const from = { transform: `translate3d(${previous.left - originX}px, ${previous.top - originY}px, 0)` };
+    const to = { transform: `translate3d(${x}px, ${y}px, 0)` };
+    if (Math.abs(previous.width - tab.width) > 0.5) {
+      from.width = `${previous.width}px`;
+      to.width = box[2];
+    }
+    if (Math.abs(previous.height - tab.height) > 0.5) {
+      from.height = `${previous.height}px`;
+      to.height = box[3];
+    }
+    selectionTransition = animateTabElement(navSelection, [from, to], startTime);
+  }
 }
 
 navigation.addEventListener("pointerdown", event => {
@@ -852,12 +886,13 @@ navigation.addEventListener("pointermove", event => {
     if (dx < 10 || dx <= dy) return;
     navGesture.dragging = true;
     suppressNavClick = true;
+    selectionTransition?.cancel();
     navigation.setPointerCapture(event.pointerId);
     navigation.dataset.dragging = "";
   }
   const first = navigationLinks[0].getBoundingClientRect();
   const last = navigationLinks.at(-1).getBoundingClientRect();
-  const pill = navigation.querySelector(".nav-selection").getBoundingClientRect();
+  const pill = navSelection.getBoundingClientRect();
   const left = Math.max(first.left, Math.min(last.right - pill.width, event.clientX - pill.width / 2));
   const origin = navigation.getBoundingClientRect().left + navigation.clientLeft;
   navigation.style.setProperty("--nav-drag-x", `${left - origin}px`);
@@ -872,10 +907,11 @@ function endNavGesture(event, commit = false) {
   if (commit && mobileNavigation.matches) {
     target = navigationLinks.find(link => event.clientX <= link.getBoundingClientRect().right) ?? navigationLinks.at(-1);
   }
-  delete navigation.dataset.dragging;
-  navigation.style.removeProperty("--nav-drag-x");
-  positionNavSelection(true, target);
-  if (target) location.hash = target.hash;
+  if (target && target.hash !== (location.hash || "#home")) {
+    location.hash = target.hash;
+    return;
+  }
+  positionNavSelection(true);
 }
 
 navigation.addEventListener("pointerup", event => endNavGesture(event, true));
@@ -910,7 +946,7 @@ function focusReviewSource() {
   source.scrollIntoView({ block: "start", behavior: "instant" });
 }
 
-function render(moveFocus = false) {
+function render(moveFocus = false, tabDirection = 0) {
   const current = route();
   const migrationPage = migrationPages.includes(current.page);
   const cognitivePage = [...mindPages, ...reasoningPages].includes(current.page);
@@ -933,6 +969,16 @@ function render(moveFocus = false) {
       return;
     }
   } else if (!trainingPage) session = undefined;
+  const animatePage = tabDirection !== 0 && !reduceMotion.matches;
+  let pageFrom;
+  if (animatePage) {
+    pageFrom = { opacity: 0.78, transform: `translateX(${tabDirection * 6}px)` };
+    if (tabTransition?.playState === "running") {
+      const { opacity, transform } = getComputedStyle(view);
+      pageFrom = { opacity, transform };
+    }
+  }
+  if (moveFocus) tabTransition?.cancel();
   const activePage = ["review", "memory"].includes(current.page) ? "mistakes" : migrationPage || trainingPage || cognitivePage || planPage || current.page === "presets" ? "home" : current.page;
   const previousTab = navigation.querySelector('[aria-current="page"]');
   for (const link of navigationLinks) {
@@ -948,7 +994,9 @@ function render(moveFocus = false) {
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
   view.dataset.page = current.page;
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
-  positionNavSelection(previousTab !== navigation.querySelector('[aria-current="page"]'));
+  const tabStart = document.timeline.currentTime;
+  const droppedTab = moveFocus && !navGesture && navigation.hasAttribute("data-dragging");
+  positionNavSelection(droppedTab || previousTab !== navigation.querySelector('[aria-current="page"]'), tabStart);
   if (current.page === "home" && view.querySelector("[data-resume-deadline]")) {
     resumeTimer = setInterval(() => {
       for (const element of view.querySelectorAll("[data-resume-deadline]")) {
@@ -968,6 +1016,9 @@ function render(moveFocus = false) {
       window.scrollTo(0, 0);
       (view.querySelector("h1") ?? content).focus({ preventScroll: true });
     }
+  }
+  if (pageFrom) {
+    tabTransition = animateTabElement(view, [pageFrom, { opacity: 1, transform: "translateX(0)" }], tabStart);
   }
   if (current.sourceAttempt) focusReviewSource();
   if (trainingPage && session && session.choice === undefined) {
@@ -1347,11 +1398,14 @@ if (new URLSearchParams(location.search).has("code") && location.hash !== "#sett
   history.replaceState(history.state, "", `${location.pathname}${location.search}#settings`);
 }
 let renderedHash = location.hash;
-let tabTransition;
 reduceMotion.addEventListener("change", () => {
-  if (reduceMotion.matches) tabTransition?.cancel();
+  if (reduceMotion.matches) {
+    selectionTransition?.cancel();
+    tabTransition?.cancel();
+  }
 });
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", event => {
+  if (new URL(event.newURL).hash !== location.hash) return;
   if (analysisDrawer.open) analysisDrawer.close();
   if (!migration.leave(route().page)) {
     history.replaceState(history.state, "", renderedHash || "#home");
@@ -1361,7 +1415,6 @@ window.addEventListener("hashchange", () => {
   const next = route();
   const previousTab = mainTabs.indexOf(renderedHash || "#home");
   const nextTab = mainTabs.indexOf(location.hash || "#home");
-  tabTransition?.cancel();
   locatedSourceHash = undefined;
   if (next.page === "mistakes" && mistakeReturn?.href === renderedHash) {
     restoreMistakeView = mistakeReturn;
@@ -1375,14 +1428,7 @@ window.addEventListener("hashchange", () => {
   trainingPlan.leave(next.page, next.key);
   renderedHash = location.hash;
   session = undefined;
-  render(true);
-  if (previousTab >= 0 && nextTab >= 0 && previousTab !== nextTab && !reduceMotion.matches) {
-    const direction = Math.sign(nextTab - previousTab);
-    tabTransition = view.animate([
-      { opacity: 0.62, transform: `translateX(${direction * 8}px)` },
-      { opacity: 1, transform: "translateX(0)" },
-    ], { duration: 230, easing: "cubic-bezier(.22, .8, .25, 1)" });
-  }
+  render(true, previousTab >= 0 && nextTab >= 0 ? Math.sign(nextTab - previousTab) : 0);
 });
 window.addEventListener("focus", () => {
   if (route().page === "mind-history") mind.refresh();
