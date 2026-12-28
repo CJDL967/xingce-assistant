@@ -339,7 +339,7 @@ export function makeSet(mode, keys, amount, config = defaultCustom, random = Mat
   }
   const types = { calc: presets, fill: analysisTypes }[mode];
   if (keys.some(key => !Object.hasOwn(types, key))) {
-    throw new Error("所选题型中存在待核验项目。");
+    throw new Error("此配置包含不支持的题型，请重新选择。");
   }
   if (mode === "calc" && keys.length === 1 && ["times11", "times15"].includes(keys[0])) {
     return fixedPool(keys[0], amount, random);

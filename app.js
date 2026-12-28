@@ -45,15 +45,20 @@ const analysisDrawer = document.querySelector("#analysis-drawer");
 const layout = document.querySelector("#layout");
 const navigation = layout.querySelector(".nav");
 const navSelection = navigation.querySelector(".nav-selection");
+const navOptics = navigation.querySelector(".nav-optics");
 const navigationLinks = [...navigation.querySelectorAll("a")];
 const mobileNavigation = matchMedia("(max-width: 699px)");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const reduceGlass = matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more)");
 const mainTabs = navigationLinks.map(link => link.hash);
-const tabTiming = { duration: 270, easing: "cubic-bezier(.22, .78, .25, 1)" };
+const tabTiming = { duration: 310, easing: "cubic-bezier(.22, .75, .25, 1)" };
 let navSelectionBox = "";
 let selectionTransition;
 let tabTransition;
 let navGesture;
+let navLight;
+let navLightFrame;
+let navLightRelease;
 let suppressNavClick = false;
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
 const readingSizeKey = `xingce:reading-size:${new URL("./", import.meta.url).pathname}`;
@@ -134,10 +139,6 @@ function heading(title, detail, back) {
 function emptyState(glyph, title, detail, action = "") {
   return `<div class="surface empty"><span class="empty-mark">${icon(glyph)}</span><h2>${title}</h2>
     ${detail ? `<p>${detail}</p>` : ""}${action}</div>`;
-}
-
-function ruleNote(text) {
-  return `<details class="rule-note"><summary>规则与核验说明</summary><p>${text}</p></details>`;
 }
 
 function preferenceChoices(name, label, options, value, attribute) {
@@ -821,6 +822,29 @@ function animateTabElement(element, keyframes, startTime) {
   return animation;
 }
 
+function selectionFrames(previous, x, y, width, height, originX, originY) {
+  const fromX = previous.left - originX;
+  const fromY = previous.top - originY;
+  const at = (left, top, scaleX, scaleY) => ({
+    transform: `translate3d(${left}px, ${top}px, 0) scale(${scaleX}, ${scaleY})`,
+  });
+  const from = at(fromX, fromY, previous.width / width, previous.height / height);
+  const to = at(x, y, 1, 1);
+  const startCenterX = fromX + previous.width / 2;
+  const startCenterY = fromY + previous.height / 2;
+  const travelX = x + width / 2 - startCenterX;
+  const travelY = y + height / 2 - startCenterY;
+  if (!mobileNavigation.matches || Math.abs(travelX) < 6) return [from, to];
+
+  const stretch = Math.min(0.14, Math.abs(travelX) / (width * 10));
+  const between = (progress, scaleX, scaleY) => {
+    const left = startCenterX + travelX * progress - width * scaleX / 2;
+    const top = startCenterY + travelY * progress - height * scaleY / 2;
+    return { ...at(left, top, scaleX, scaleY), offset: progress };
+  };
+  return [from, between(0.5, 1 + stretch, 0.98), between(0.88, 1 - stretch * 0.22, 1), to];
+}
+
 function positionNavSelection(slide = false, startTime = document.timeline.currentTime) {
   const selected = navigation.querySelector('[aria-current="page"]');
   const navBounds = navigation.getBoundingClientRect();
@@ -850,20 +874,47 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
     navigation.style.setProperty(`--nav-selection-${property}`, box[index]);
   }
   navSelectionBox = nextBox;
-  if (previous) {
-    const from = { transform: `translate3d(${previous.left - originX}px, ${previous.top - originY}px, 0)` };
-    const to = { transform: `translate3d(${x}px, ${y}px, 0)` };
-    if (Math.abs(previous.width - tab.width) > 0.5) {
-      from.width = `${previous.width}px`;
-      to.width = box[2];
-    }
-    if (Math.abs(previous.height - tab.height) > 0.5) {
-      from.height = `${previous.height}px`;
-      to.height = box[3];
-    }
-    selectionTransition = animateTabElement(navSelection, [from, to], startTime);
+  if (previous && previous.width && previous.height && tab.width && tab.height) {
+    selectionTransition = animateTabElement(navSelection,
+      selectionFrames(previous, x, y, tab.width, tab.height, originX, originY), startTime);
   }
 }
+
+function clearNavLight() {
+  clearTimeout(navLightRelease);
+  cancelAnimationFrame(navLightFrame);
+  navLightFrame = undefined;
+  navLight = undefined;
+  navOptics.removeAttribute("data-lit");
+}
+
+function moveNavLight(event) {
+  navLight.x = event.clientX;
+  navLight.y = event.clientY;
+  if (navLightFrame !== undefined) return;
+  navLightFrame = requestAnimationFrame(() => {
+    navLightFrame = undefined;
+    const { left, top, width, height } = navOptics.getBoundingClientRect();
+    const x = Math.max(0, Math.min(width, navLight.x - left));
+    const y = Math.max(0, Math.min(height, navLight.y - top));
+    navOptics.style.setProperty("--light-x", `${x}px`);
+    navOptics.style.setProperty("--light-y", `${y}px`);
+    navOptics.dataset.lit = "";
+  });
+}
+
+function endNavLight(event, settle = false) {
+  if (event.pointerId !== navLight?.pointer) return;
+  if (!settle) {
+    clearNavLight();
+    return;
+  }
+  navLight.pointer = null;
+  navLightRelease = setTimeout(clearNavLight, 90);
+}
+
+reduceGlass.addEventListener("change", clearNavLight);
+mobileNavigation.addEventListener("change", clearNavLight);
 
 navigation.addEventListener("pointerdown", event => {
   if (!event.isPrimary) return;
@@ -871,9 +922,15 @@ navigation.addEventListener("pointerdown", event => {
   if (!mobileNavigation.matches || event.pointerType !== "touch" ||
       !navigation.hasAttribute("data-selection")) return;
   navGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+  if (!reduceMotion.matches && !reduceGlass.matches) {
+    clearTimeout(navLightRelease);
+    navLight = { pointer: event.pointerId };
+    moveNavLight(event);
+  }
 });
 
 navigation.addEventListener("pointermove", event => {
+  if (event.pointerId === navLight?.pointer) moveNavLight(event);
   if (event.pointerId !== navGesture?.pointer) return;
   if (!navGesture.dragging) {
     const dx = Math.abs(event.clientX - navGesture.x);
@@ -881,6 +938,7 @@ navigation.addEventListener("pointermove", event => {
     if (dy >= 10 && dy >= dx) {
       suppressNavClick = true;
       navGesture = undefined;
+      endNavLight(event);
       return;
     }
     if (dx < 10 || dx <= dy) return;
@@ -914,15 +972,68 @@ function endNavGesture(event, commit = false) {
   positionNavSelection(true);
 }
 
-navigation.addEventListener("pointerup", event => endNavGesture(event, true));
-navigation.addEventListener("pointercancel", event => endNavGesture(event));
+navigation.addEventListener("pointerup", event => {
+  endNavLight(event, true);
+  endNavGesture(event, true);
+});
+navigation.addEventListener("pointercancel", event => {
+  endNavLight(event);
+  endNavGesture(event);
+});
 navigation.addEventListener("lostpointercapture", event => {
-  if (event.target === navigation) endNavGesture(event);
+  if (event.target !== navigation) return;
+  endNavLight(event);
+  endNavGesture(event);
 });
 navigation.addEventListener("click", event => {
   if (!suppressNavClick || event.detail === 0) return;
   suppressNavClick = false;
   event.preventDefault();
+}, true);
+
+let segmentFrame;
+const segmentOptions = ".segmented, .preference-options";
+const selectedSegment = 'button[aria-pressed="true"], .preference-option:has(:checked)';
+
+view.addEventListener("click", event => {
+  if (reduceMotion.matches) return;
+  const option = event.target.closest(".segmented > button[aria-pressed], .preference-option");
+  const group = option?.parentElement;
+  const selected = group?.querySelector(selectedSegment);
+  if (!selected || selected === option || option.disabled) return;
+
+  const groupKey = element => element.getAttribute("aria-label") ?? element.querySelector("input[type=radio]")?.name;
+  const key = groupKey(group);
+  const itemIndex = [...group.querySelectorAll("button[aria-pressed], .preference-option")].indexOf(option);
+  const oldOrigin = group.getBoundingClientRect();
+  const oldPill = (group.querySelector(".segment-glass-selection") ?? selected).getBoundingClientRect();
+  const from = { left: oldPill.left - oldOrigin.left - group.clientLeft,
+    top: oldPill.top - oldOrigin.top - group.clientTop, width: oldPill.width, height: oldPill.height };
+  const hash = location.hash;
+
+  cancelAnimationFrame(segmentFrame);
+  segmentFrame = requestAnimationFrame(() => {
+    if (hash !== location.hash || reduceMotion.matches) return;
+    const current = group.isConnected ? group : [...view.querySelectorAll(segmentOptions)].find(element => groupKey(element) === key);
+    const target = current?.querySelectorAll("button[aria-pressed], .preference-option")[itemIndex];
+    if (!target?.matches(selectedSegment)) return;
+    const { left, top, width, height } = target.getBoundingClientRect();
+    if (!width || !height || !from.width || !from.height) return;
+
+    const origin = current.getBoundingClientRect();
+    const x = left - origin.left - current.clientLeft;
+    const y = top - origin.top - current.clientTop;
+    current.querySelector(".segment-glass-selection")?.remove();
+    const pill = document.createElement("span");
+    pill.className = "segment-glass-selection";
+    pill.setAttribute("aria-hidden", "true");
+    pill.style.width = `${width}px`;
+    pill.style.height = `${height}px`;
+    pill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    current.append(pill);
+    const animation = animateTabElement(pill, selectionFrames(from, x, y, width, height, 0, 0), document.timeline.currentTime);
+    animation.onfinish = () => pill.remove();
+  });
 }, true);
 
 let mistakeReturn;
@@ -972,7 +1083,7 @@ function render(moveFocus = false, tabDirection = 0) {
   const animatePage = tabDirection !== 0 && !reduceMotion.matches;
   let pageFrom;
   if (animatePage) {
-    pageFrom = { opacity: 0.78, transform: `translateX(${tabDirection * 6}px)` };
+    pageFrom = { opacity: 0.82, transform: `translateX(${tabDirection * 6}px)` };
     if (tabTransition?.playState === "running") {
       const { opacity, transform } = getComputedStyle(view);
       pageFrom = { opacity, transform };
@@ -1063,7 +1174,7 @@ channel?.addEventListener("message", event => {
   refreshMistakeRemovals();
 });
 const trainingContext = {
-  view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
+  view, escape, time, icon, panelSymbol, heading, emptyState, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
   savePreset, launchPreset, startSkill, reviewActions, answerRangeText, removedMistakes, attempts: () => attempts,
   // Remote completion blocks stale editing. Local completion can still
   // replay an idempotent save after interruption.
@@ -1402,6 +1513,9 @@ reduceMotion.addEventListener("change", () => {
   if (reduceMotion.matches) {
     selectionTransition?.cancel();
     tabTransition?.cancel();
+    clearNavLight();
+    cancelAnimationFrame(segmentFrame);
+    view.querySelectorAll(".segment-glass-selection").forEach(pill => pill.remove());
   }
 });
 window.addEventListener("hashchange", event => {

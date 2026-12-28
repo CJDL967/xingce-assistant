@@ -71,7 +71,26 @@ const errorSlot = '<p class="form-error" role="alert"></p>';
 const answerError = '<p class="form-error" id="numeric-error" role="alert"></p>';
 const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
 const formActions = (ok, label = "确定") => `<div class="action-row">${btn(ok, label, "primary")}${btn("close", "取消")}</div>`;
-const limits = (min, max, value) => `<input type="number" min="${min}" max="${max}" step="1" value="${value}">`;
+function quantityField({ min, max }, value) {
+  const step = (direction, symbol, label, atLimit) =>
+    btn("quantity-step", symbol, "quantity-step", `data-value="${direction}" aria-label="${label}" aria-disabled="${atLimit}"`);
+  return `<div class="field quantity-field">
+    <label for="practice-quantity">自定义题量 <span>（${min}–${max} 题）</span></label>
+    <div class="quantity-stepper">
+      ${step("down", "−", "减少一题", value !== "" && Number(value) <= min)}
+      <input id="practice-quantity" type="number" inputmode="numeric" name="customAmount" data-pref
+        min="${min}" max="${max}" step="1" value="${escape(value)}">
+      ${step("up", "+", "增加一题", value !== "" && Number(value) >= max)}
+    </div>
+  </div>`;
+}
+
+function updateQuantitySteps(input) {
+  const stepper = input.closest(".quantity-stepper");
+  const value = input.valueAsNumber;
+  stepper.querySelector('[data-value="down"]').setAttribute("aria-disabled", value <= Number(input.min));
+  stepper.querySelector('[data-value="up"]').setAttribute("aria-disabled", value >= Number(input.max));
+}
 
 function loadPreferences() {
   const preferences = {
@@ -131,7 +150,7 @@ function loadTableDraft(raw) {
   } catch { return {}; }
 }
 
-export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, removedMistakes, attempts, changed, draftClosed }) {
+export function createMigration({ view, escape, time, icon, heading, emptyState, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, removedMistakes, attempts, changed, draftClosed }) {
   const pref = loadPreferences();
   const top = (title, detail, back = "home") => heading(title, detail, back);
   const notation = text => formatMathText(text, escape);
@@ -269,11 +288,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${practical ? choices("difficulty", "难度", difficultyLabels) + choices("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
         choices("layout", "键盘排列", layouts) + (calc || values.quick ? choices("pace", "切题节奏", paces) : "")}
       ${oneTable ? '<p class="muted">按表格字段填写</p>' : choices("amount", "题量", amount)}
-      ${!oneTable && values.amount === "custom" ? field(`自定义题量（${quantity.min}–${quantity.max} 题）`, limits(quantity.min, quantity.max, escape(values.customAmount))
-        .replace("<input ", '<input data-pref name="customAmount" ')) : ""}
+      ${!oneTable && values.amount === "custom" ? quantityField(quantity, values.customAmount) : ""}
       </div><div class="practice-switches">${toggle("pen", "触控笔模式")}${page === "fill" ? toggle("quick", "快速反馈") : ""}</div>
-      </details>${ruleNote(calc ? "原端 N-back 行为待核验，网页练习默认关闭。" :
-        practical ? "原端出题范围、难度参数及呈现细节待核验。" : "题型规则以已观察样例和网页实现为准，完整规则待核验。")}
+      </details>
       </section></div><div class="config-actions glass"><div class="action-row">
       ${resumable ? link("round", `继续练习 ${draft.entries.length}/${draft.config.amount}`, "primary") : ""}
       ${btn("start", resumable ? "新开一组" : practical ? "开始答题" : "开始练习", resumable ? "secondary" : "primary")}
@@ -299,7 +316,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       </div><fieldset class="op-list"><legend>运算类型</legend>${(draft.kind === "power" ? [2, 3] : ["+", "−", "×", "÷"]).map(value =>
         `<label><input type="checkbox" name="operation" value="${value}" ${(draft.kind === "power" ? draft.powers : draft.operations).includes(value) ? "checked" : ""}>
         ${value === 2 ? "平方" : value === 3 ? "立方" : value}</label>`).join("")}</fieldset></form>
-      ${ruleNote("自定义参数边界及出题规则待原端核验。")}${errorSlot}${formActions("custom-save", "保存题型")}`;
+      ${errorSlot}${formActions("custom-save", "保存题型")}`;
     show("自定义运算", body, state);
     updateCustomFields();
   }
@@ -537,7 +554,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${question.input === "numeric" && round.choice === undefined ? nativeKeyboardTool() : ""}
       ${practical ? btn("submit-round", "提交练习", "primary") : ""}
       </div>${mode === "calc" && config.selected === "addSub2" && config.amount === 10 && !review ?
-        '<p class="pending">用时参考（原端样本） 合格 28 秒 · 良好 22 秒 · 优秀 18 秒。其他配置待核验。</p>' : ""}
+        '<p class="training-note">用时参考 · 合格 28 秒 · 良好 22 秒 · 优秀 18 秒</p>' : ""}
       <div class="action-row">${btn("close", "关闭")}</div>`);
   }
 
@@ -682,7 +699,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         <div><dt>单题用时</dt><dd>${time(duration)}</dd></div>
         ${range ? `<div class="answer-range"><dt>可接受范围</dt><dd>${range}</dd></div>` : ""}</dl>
       <p class="muted review-explanation">${notation(question.explanation)}</p>
-      ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="pending">笔形图标用途待核验，网页使用临时草稿。</p></details>` : ""}</article>`;
+      ${run.mode === "practical" ? `<details class="review-ink"><summary>✎ 演算草稿</summary>${inkPad()}<p class="training-note">笔迹仅供本次演算。</p></details>` : ""}</article>`;
   }
 
   function resultPage(key, immediate, sourceAttempt) {
@@ -811,6 +828,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       <section class="surface config-panel history-summary">${mode === "practical" ?
         `<dl class="summary-list"><div><dt>累计题数</dt><dd>${overallStats.total}</dd></div>
           <div><dt>答对</dt><dd>${overallStats.correct}</dd></div><div><dt>平均每题</dt><dd>${time(overallStats.average)}</dd></div></dl>
+          ${state.label ? '<p class="training-note">累计数据包含全部题型。</p>' : ""}
           ${all.length ? `<div class="history-chart"><div class="pie ${filteredStats.total ? "" : "pie-empty"}" aria-hidden="true"
             style="--accuracy:${(filteredStats.accuracy ?? 0) * 100}%"></div>
             <p class="muted">筛选正确率 <strong>${accuracy}</strong><br>正确 ${filteredStats.correct} · 错误 ${filteredStats.total - filteredStats.correct}</p></div>` : ""}` :
@@ -837,8 +855,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${all.length ? `<div class="history-footer">
         ${pages > 1 ? `<nav class="history-pagination" aria-label="练习历史分页">${btn("prev-history", "上一页", "secondary", page <= 1 ? "disabled" : "")}
         <span>第 ${page} / ${pages} 页</span>${btn("next-history", "下一页", "secondary", page >= pages ? "disabled" : "")}</nav>` : ""}
-        <span>共 ${matching.length} 条</span>${managingHistory ? "" : btn("clear-history", "清除全部记录", "quiet danger-action")}</div>` : ""}
-      ${mode === "practical" ? ruleNote("累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。") : ""}`;
+        <span>共 ${matching.length} 条</span>${managingHistory ? "" : btn("clear-history", "清除全部记录", "quiet danger-action")}</div>` : ""}`;
   }
 
   function newTable(mode) {
@@ -1211,8 +1228,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     pref[currentPage][input.name] = input.type === "checkbox" ? input.checked : input.value;
     savePreferences();
     const detailsValue = view.querySelector(".practice-more-value");
-    if (input.name === "customAmount" && detailsValue) {
-      detailsValue.textContent = `${input.value || "自定义"} 题${currentPage === "practical" ? ` · ${difficultyLabels[pref.practical.difficulty]}` : ""}`;
+    if (input.name === "customAmount") {
+      updateQuantitySteps(input);
+      if (detailsValue) detailsValue.textContent = `${input.value || "自定义"} 题${currentPage === "practical" ? ` · ${difficultyLabels[pref.practical.difficulty]}` : ""}`;
     }
     if (["amount", "quick", "difficulty"].includes(input.name)) {
       const focus = `[name="${input.name}"]${input.type === "radio" ? ":checked" : ""}`;
@@ -1223,6 +1241,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   view.addEventListener("input", event => {
     const input = event.target;
+    if (input.matches("#practice-quantity")) updateQuantitySteps(input);
     if (input.matches(".numeric-answer")) {
       resetInputError(input);
       captureTableInput(input);
@@ -1330,6 +1349,14 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       else openSettings.delete(currentPage);
     }
     switch (action) {
+      case "quantity-step": {
+        if (button.getAttribute("aria-disabled") === "true") break;
+        const input = button.closest(".quantity-stepper").querySelector("input");
+        if (value === "up") input.stepUp();
+        else input.stepDown();
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        break;
+      }
       case "replace-review": {
         const { questions, label, back } = dialogState;
         close();

@@ -32,7 +32,7 @@ function storePrefs(values) {
   } catch { /* Training also works without saved preferences. */ }
 }
 
-export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, notify, render, savePreset, reviewActions, changed, draftClosed }) {
+export function createReasoning({ view, attempts, escape, time, icon, heading, emptyState, openModal, preferenceChoices, preferenceSwitch, notify, render, savePreset, reviewActions, changed, draftClosed }) {
   const notation = text => formatMathText(text, escape);
   const pref = getPrefs();
   const slot = openDraftSlot(draftKey, () => notify("这组草稿只保存在当前标签页，关闭前请先完成。"));
@@ -82,7 +82,7 @@ export function createReasoning({ view, attempts, escape, time, icon, heading, e
         <input type="checkbox" data-reason-type="${id}" ${pref.selected.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
       <details class="practice-more"${moreOpen ? " open" : ""}><summary>更多设置</summary><div class="practice-preferences reason-preferences">${preferenceChoices("reason-layout", "键盘排列", layouts, pref.layout, "data-reason-layout")}</div>
       <div class="practice-switches">${preferenceSwitch("reason-pen", "触控笔模式", pref.pen, "data-reason-pen")}</div></details>
-      ${ruleNote("题目生成和十题结算为网页规则。原端完整题库、排序与结算待核验。")}</section>
+      </section>
       <div class="config-actions glass"><div class="action-row">
       ${resumable ? `<a class="primary" href="#reasoning-run">继续练习 ${session.entries.length}/10</a>` : ""}
       ${pref.selected.length ? btn("start", resumable ? "新开一组" : "开始练习", resumable ? "secondary" : "primary") + btn("save-preset", "保存预设") : ""}

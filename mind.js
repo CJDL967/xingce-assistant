@@ -22,17 +22,6 @@ const info = {
   nback: "记住依次出现的数字，判断当前数字和往前第 N 个是否相同。",
   span: "看完依次出现的数字，再按指定顺序输入整串数字。数字可以重复，也可能以 0 开头。",
 };
-const pending = {
-  sudoku: "已观察 9×9 棋盘、四档入口和局内操作。每档提示数及出题规则采用网页方案。",
-  flash: "已观察单列、双列及 10 屏流程。数字分布、候选答案和成绩统计采用网页方案。",
-  rotate: "难度 3、4 的题面与目标依据原端截图。难度 5–9、动画解析和计分采用网页规则，原端待核验。",
-  schulte: "原端仅核验 3×3。其他尺寸沿用网页规则，成绩保存细节待核验。",
-  rolling: "原端核验 4×4、30 秒和换数规则。错点反馈及历史保存边界待核验。",
-  guess: "规则与控件已观察。提交结果、前导零、重开和看答案的边界待核验。",
-  twentyfour: "题库、切换模式的出题、失败和整组结束采用网页规则，原端待核验。",
-  memory: "原端仅核验入门。网页其他关卡和用尽机会后的结果待核验。",
-  stroop: "原端仅核验难度 1 的二选一与连对统计。难度扩展及结算待核验。",
-};
 const btn = (action, label, cls = "secondary", attrs = "") =>
   `<button class="${cls}" type="button" data-mind="${action}" ${attrs}>${label}</button>`;
 const quizGames = ["text", "flash", "stroop", "rotate", "span"];
@@ -82,7 +71,7 @@ function savedCustom() {
   return {};
 }
 
-export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, notify, render, savePreset, activityHistoryChanged }) {
+export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, openModal, notify, render, savePreset, activityHistoryChanged }) {
   let active;
   let page;
   let tick;
@@ -95,7 +84,6 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   let managingHistory = false;
   const selectedHistory = new Set();
   const custom = savedCustom();
-  const verification = game => pending[game] ?? "玩法、难度和计分采用网页方案，原端待核验。";
 
   async function refresh(update = true) {
     if (loading) await loading;
@@ -168,7 +156,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       ${game === "twentyfour" ? "<p>正常模式每张卡小于 10；挑战模式至少一张卡不小于 10。</p>" : ""}
       ${game === "nback" ? "<p>例如 2-back 出现 3、7、3，看到第三个数字时选「相同」。前 N 个数字只需记住。快捷模式有 18 次判断，每次 2.4 秒。</p>" : ""}
       ${levelMenu}${game === "rotate" ? '<p class="muted">限时混合 · 120 秒 / 8 题</p>' : ""}<div class="action-row mind-launch">${difficulty}<a class="quiet" href="#mind-history">训练历史${icon("arrow")}</a></div>
-      ${customForm(game)}${["nback", "span"].includes(game) ? "" : ruleNote(verification(game))}</section>`;
+      ${customForm(game)}</section>`;
   }
 
   function nextQuiz(state) {
@@ -1228,8 +1216,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         show("结束本次训练？", "<p>当前进度不会记入历史。</p>", `<a class="primary" href="#mind/${game}">结束训练</a>` + btn("close", "继续训练"));
         break;
       case "close": modal?.close(); break;
-      case "rules": show("训练说明", `<p>${info[game]}</p>${s.mixed ? "<p>120 秒内完成 8 题，时间到自动交卷。匹配小题一次配错即计为错题，仍可继续配完。</p>" : ""}${game === "nback" ? `<p>前 N 个数字不计分，每个数字出现后有 ${s.settings.interval / 1000} 秒作答。键盘左箭头选相同，右箭头选不同。</p>` :
-        game === "span" ? "" : ruleNote(verification(game))}`, btn("close", "我知道了")); break;
+      case "rules": show("训练说明", `<p>${info[game]}</p>${s.mixed ? "<p>120 秒内完成 8 题，时间到自动交卷。匹配小题一次配错即计为错题，仍可继续配完。</p>" : ""}${game === "nback" ? `<p>前 N 个数字不计分，每个数字出现后有 ${s.settings.interval / 1000} 秒作答。键盘左箭头选相同，右箭头选不同。</p>` : ""}`, btn("close", "我知道了")); break;
       case "tile": tileHit(Number(index)); break;
       case "sudoku-cell": s.selected = Number(index); render(); break;
       case "sudoku-value":
