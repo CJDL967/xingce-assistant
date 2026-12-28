@@ -173,6 +173,8 @@ try {
   const desktop = { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false };
   const shortPhone = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true };
   const smallPhone = { width: 320, height: 568, deviceScaleFactor: 1, mobile: true };
+  const reducedPhone = { ...smallPhone, height: 450 };
+  const reducedLandscape = { ...smallPhone, width: 667, height: 320 };
   const landscape = { width: 844, height: 390, deviceScaleFactor: 1, mobile: true };
   const tabletPortrait = { width: 820, height: 1180, deviceScaleFactor: 1, mobile: true };
   const tabletLandscape = { width: 1180, height: 820, deviceScaleFactor: 1, mobile: true };
@@ -180,6 +182,7 @@ try {
     const rect = ${q(selector)}.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight + 1 && window.scrollY === 0;
   })()`);
+  const pageFits = () => js("document.scrollingElement.scrollHeight <= innerHeight + 1 && scrollY === 0");
   const box = selector => js(`(() => {
     const { x, y, width, height } = ${q(selector)}.getBoundingClientRect();
     return { x, y, width, height };
@@ -808,6 +811,11 @@ try {
     assert.equal(await fitsViewport(".keypad-submit"), true);
     assert.ok(submit.y + submit.height >= screen.height * .85, `确认键靠近底部（${screen.width}×${screen.height}）`);
   }
+  for (const screen of [reducedPhone, reducedLandscape]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    assert.equal(await fitsViewport(".keypad-submit"), true);
+    assert.equal(await pageFits(), true, "短视口计算题可直接提交，页面无纵向滚动");
+  }
   await call("Emulation.setDeviceMetricsOverride", landscape);
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await tap('.keypad [data-value="9"]');
@@ -950,6 +958,21 @@ try {
   assert.equal(await js('document.querySelector("[name=amount]")'), null);
   await click('[data-m="start"]');
   await exist(".one-table-guided");
+  for (const screen of [reducedPhone, reducedLandscape]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    for (const selector of ['[data-m="table-submit"]', '[data-m="field-save-next"]', '.keypad [data-value="9"]']) {
+      assert.equal(await fitsViewport(selector), true, `一表通 ${screen.width}×${screen.height} 的 ${selector} 在首屏`);
+    }
+    assert.equal(await pageFits(), true, "短视口一表通的整个页面不用滑动");
+  }
+  await call("Emulation.setDeviceMetricsOverride", reducedPhone);
+  await click('.keypad [data-value="9"]');
+  await click('[data-m="table-tools"]');
+  await click('dialog [data-m="table-mode"][data-value="custom"]');
+  await exist('[data-table-source="3"]');
+  await click('[data-m="table-mode"][data-value="random"]');
+  assert.equal(await js('document.querySelector(".numeric-answer").value'), "9");
+  await click('.keypad [data-value="clear"]');
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   assert.equal(await fitsViewport('[data-m="table-submit"]'), true);
   assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
@@ -1423,7 +1446,16 @@ try {
     { ...withSource, id: "source-later-correct", selected: withSource.question.answer,
       at: mistake.at + 1, run: { ...withSource.run, position: 3 } },
   ];
-  await js(`import("./learning.js").then(model => model.storeAttempts(${JSON.stringify(sourceEntries)}))`);
+  // Make the resolved list scrollable even when earlier random questions leave few resolved mistakes.
+  const resolvedEntries = Array.from({ length: 8 }, (_, index) => {
+    const id = `source-scroll-${index}`;
+    const question = { ...mistake.question, key: id };
+    return [
+      { ...mistake, id, question, at: mistake.at - 200 },
+      { ...mistake, id: `${id}-correct`, question, at: mistake.at - 100, selected: question.answer },
+    ];
+  }).flat();
+  await js(`import("./learning.js").then(model => model.storeAttempts(${JSON.stringify([...sourceEntries, ...resolvedEntries])}))`);
   await page("mistakes");
   await call("Page.reload", { ignoreCache: false });
   await exist(removeMistake);
@@ -1594,6 +1626,14 @@ try {
   await exist("#plan-answer");
   await click(planAction("digit") + '[data-value="1"]');
   assert.equal(await fitsViewport(planAction("save")), true);
+  for (const screen of [reducedPhone, reducedLandscape]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    for (const action of ["finish", "skip", "mark", "sheet", "save"]) {
+      assert.equal(await fitsViewport(planAction(action)), true, `限时计算 ${action} 可直接操作`);
+    }
+    assert.equal(await pageFits(), true);
+  }
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
   await call("Page.reload", { ignoreCache: false });
   await exist("#plan-answer");
   assert.equal(await js('document.querySelector("#plan-answer").value'), "1");
@@ -1842,6 +1882,55 @@ try {
   console.log("通过 · 分层设置、撤销不计成绩、历史按原配置生成新题、离线启动预设及取消替换保留草稿");
 
   await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  const fixtureLabel = "批量管理测试题型";
+  const batchRun = (mode, group, amount) => fixture(
+    { ...practicalSample, run: { ...practicalSample.run, mode } }, `history-batch-${mode}-${group}`,
+    fixtureLabel, amount, amount, "", fixtureTime + group
+  );
+  const batch = [
+    ...Array.from({ length: 11 }, (_, group) => batchRun("calc", group, group === 10 ? 2 : 1)).flat(),
+    ...["fill", "practical", "reasoning"].flatMap(mode => batchRun(mode, 1, 2)),
+  ];
+  await page("settings");
+  await importFixture(JSON.stringify({ ...original, attempts: batch }));
+  await until(async () => (await contents("#backup-result"))?.includes("新增 18 条"), "导入批量管理测试题组");
+  const readBatchIds = () => js('import("./learning.js").then(async api => (await api.readAttempts()).map(entry => entry.id).filter(id => id.startsWith("history-batch-")))');
+  const selectRun = (mode, group) => click(`[data-history-select][value="history-batch-${mode}-${group}"]`);
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  for (const mode of ["calc", "fill", "practical", "reasoning"]) {
+    await page(`history/${mode}`);
+    await exist("[data-history-filter]");
+    await change("[data-history-filter]", fixtureLabel);
+    await click('[data-m="manage-history"]');
+    if (mode === "calc") {
+      await selectRun(mode, 10);
+      await change("[data-history-filter]", "凑整百练习");
+      await exist(".empty");
+      await change("[data-history-filter]", fixtureLabel);
+      assert.equal(await contents("#history-selected"), "已选 0 组");
+      await selectRun(mode, 10);
+      await click('[data-m="next-history"]');
+      await click('[data-m="history-select-page"]');
+      assert.equal(await contents("#history-selected"), "已选 2 组");
+    } else await selectRun(mode, 1);
+    await click('[data-m="delete-selected-history"]');
+    const groups = mode === "calc" ? 2 : 1;
+    assert.equal(await contents("dialog[open] h2"), `删除 ${groups} 组练习？`);
+    assert.match(await contents(".history-deletion-impact"), mode === "calc" ? /3 条作答/ : /2 条作答/);
+    assert.match(await contents(".history-impact-values"), /累计答题.*→.*正确率.*→.*平均用时.*→.*待复习错题.*→.*已掌握错题.*→/s);
+    assert.equal(await js("document.documentElement.scrollWidth <= innerWidth"), true);
+    await click('dialog [data-m="close"]');
+    assert.equal(await contents("#history-selected"), `已选 ${groups} 组`);
+    const before = (await readBatchIds()).length;
+    await click('[data-m="delete-selected-history"]');
+    await click('[data-m="confirm-delete-history"]');
+    await until(async () => (await readBatchIds()).length === before - (mode === "calc" ? 3 : 2), `只删除选中的 ${mode} 作答`);
+    await until(() => js('!document.querySelector("dialog[open]")'), "删除完成后关闭确认窗口");
+  }
+  assert.deepEqual((await readBatchIds()).sort(), Array.from({ length: 9 }, (_, i) => `history-batch-calc-${i + 1}-0`));
+  await call("Emulation.setDeviceMetricsOverride", desktop);
+  console.log("通过 · 四类练习历史批量管理、跨页选择、切换筛选清空选择、取消删除、手机宽度及逐组删除");
+
   const upgradeURL = new URL(upgradePrefix, url).href;
   const historyURL = upgradeURL + "#history/practical";
   await call("Page.navigate", { url: upgradeURL + "#settings" });

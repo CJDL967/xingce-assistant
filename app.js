@@ -994,7 +994,7 @@ async function refreshAttempts(update = true) {
   }
   initialized = true;
   const { page } = route();
-  if (update && !session && ["home", "mistakes", "memory", "stats", "history", "detail", "result", "reasoning-result", "review", "train", "daily", "mixed", "plan-result"].includes(page) &&
+  if (update && !session && !view.querySelector("dialog[open] .history-deletion-impact") && ["home", "mistakes", "memory", "stats", "history", "detail", "result", "reasoning-result", "review", "train", "daily", "mixed", "plan-result"].includes(page) &&
       (first || previousCount !== attempts.length || previousStorage !== storageAvailable)) render();
 }
 
@@ -1009,7 +1009,7 @@ channel?.addEventListener("message", event => {
 });
 const trainingContext = {
   view, escape, time, icon, panelSymbol, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render,
-  savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts: () => attempts,
+  savePreset, launchPreset, startSkill, reviewActions, answerRangeText, removedMistakes, attempts: () => attempts,
   // Remote completion blocks stale editing. Local completion can still
   // replay an idempotent save after interruption.
   draftClosed: draft => isDiscardedDraft(draft, syncedDrafts) ||

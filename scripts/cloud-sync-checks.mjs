@@ -250,7 +250,9 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await until(() => fixture.pulls() > previousPull, "增量同步请求完成");
   await status("已同步");
   assert.equal(await js("window.fullHistoryReads"), 0, "正常增量同步不扫描历史表");
-  await js('import("./learning.js").then(api => api.clearPractice("calc"))');
+  await js('location.hash = "#history/calc"');
+  await click('[data-m="clear-history"]');
+  await click('[data-m="confirm-delete-history"]');
   await until(() => fixture.records.get("attempt:first").body === null, "清除操作上传");
   await navigate(1);
   await until(async () => !(await ids()).includes("first"), "另一台设备同步清除");
@@ -763,5 +765,35 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   assert.ok((await games()).includes("grid"));
   console.log("通过 · 思维历史单条删除和取消、按筛选批量删除、断网重开及双端补传，旧备份和迟到成绩不复活");
 
-
+  const [firstDelete, secondDelete, keep] = ["v81-calc-delete-a", "v81-calc-delete-b", "v81-calc-keep"];
+  const deleted = [firstDelete, secondDelete];
+  for (const id of [...deleted, keep]) await seed(id, true);
+  await until(() => [...deleted, keep].every(id => fixture.records.has(`attempt:${id}`)), "批量删除前原作答已上传");
+  await navigate(1);
+  await until(async () => {
+    const saved = await ids();
+    return [...deleted, keep].every(id => saved.includes(id));
+  }, "另一设备已接收待删除和保留题组");
+  await network(true);
+  await js('location.hash = "#history/calc"');
+  await click('[data-m="manage-history"]');
+  for (const id of deleted) await click(`[data-history-select][value="${id}"]`);
+  await click('[data-m="delete-selected-history"]');
+  assert.equal(await contents("dialog[open] h2"), "删除 2 组练习？");
+  assert.match(await contents(".history-deletion-impact"), /2 条作答/);
+  await click('[data-m="confirm-delete-history"]');
+  const filtered = async () => {
+    const saved = await ids();
+    return saved.includes(keep) && deleted.every(id => !saved.includes(id));
+  };
+  await until(filtered, "断网删除选中的两个题组");
+  await call("Page.reload", { ignoreCache: false });
+  await exist("[data-history-filter]");
+  await until(filtered, "断网重开保留删除结果");
+  assert.ok(deleted.every(id => fixture.records.get(`attempt:${id}`).body));
+  await network(false);
+  await until(() => deleted.every(id => fixture.records.get(`attempt:${id}`).body === null), "重连补传题组删除");
+  await navigate(0);
+  await until(filtered, "另一设备应用删除并保留未选题组");
+  console.log("通过 · 题组批量删除断网重开、联网补传与双端合并，保留未选作答");
 }

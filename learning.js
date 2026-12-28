@@ -297,15 +297,39 @@ export async function pendingAttempts() {
 export const acknowledgeAttempts = entries => acknowledgeHistory(storeConnection, entries);
 
 
-export function clearPractice(mode) {
-  return trackLocalWrite(deletePractice(mode));
-}
-
-async function deletePractice(mode) {
-  const ids = (await readAttempts()).filter(entry => entry.run?.mode === mode).map(entry => entry.id);
-  const linked = Boolean(await syncState("account").catch(() => null));
-  await eraseAttempts(ids, linked);
-  if (linked) await markDeletedAttempts(ids);
+export function deletePracticeRuns(mode, groups, expectedIds) {
+  return trackLocalWrite((async () => {
+    if (!groups.size || !expectedIds.size) return false;
+    const linked = Boolean(await syncState("account"));
+    const db = await storeConnection();
+    const ids = await new Promise((resolve, reject) => {
+      const transaction = db.transaction(["attempts", "runs", "sync-queue"], "readwrite");
+      const store = transaction.objectStore("attempts");
+      const queue = transaction.objectStore("sync-queue");
+      const attempts = store.getAll();
+      const runs = transaction.objectStore("runs").getAll();
+      let deleted;
+      transaction.oncomplete = () => resolve(deleted);
+      transaction.onabort = () => reject(transaction.error);
+      attempts.onsuccess = runs.onsuccess = () => {
+        if (attempts.readyState !== "done" || runs.readyState !== "done") return;
+        const runModes = new Map(runs.result.map(run => [run.id, run.mode]));
+        const matching = attempts.result.filter(entry => groups.has(entry.run?.id) &&
+          (entry.sharedRun ? runModes.get(entry.run.id) : entry.run.mode) === mode).map(entry => entry.id);
+        // Confirm the reviewed snapshot before deleting anything.
+        if (matching.length !== expectedIds.size || matching.some(id => !expectedIds.has(id))) return;
+        deleted = matching;
+        for (const id of matching) {
+          store.delete(id);
+          if (linked) queue.put({ id, removed: true });
+          else queue.delete(id);
+        }
+      };
+    });
+    if (!ids) return false;
+    if (linked) await markDeletedAttempts(ids);
+    return true;
+  })());
 }
 
 export function mergeCloudAttempts(entries, removed) {
@@ -344,6 +368,24 @@ export function practiceRuns(attempts, mode) {
   return [...grouped.values()].sort((a, b) => b.started - a.started).map(run => ({
     ...run, entries: run.entries.sort((a, b) => a.run.position - b.run.position),
   }));
+}
+
+
+export function practiceDeletionImpact(attempts, mode, selected, removedThrough) {
+  const groups = practiceRuns(attempts, mode).filter(run => selected.has(run.id));
+  const entries = groups.flatMap(run => run.entries);
+  const ids = new Set(entries.map(entry => entry.id));
+  const remaining = attempts.filter(entry => !ids.has(entry.id));
+  const mistakeCounts = items => {
+    const records = wrongQuestions(items, removedThrough);
+    const mastered = records.filter(item => item.resolved).length;
+    return { open: records.length - mastered, mastered };
+  };
+  return {
+    groups, ids, answered: entries.filter(entry => entry.selected !== null).length,
+    before: summarize(attempts), after: summarize(remaining),
+    mistakesBefore: mistakeCounts(attempts), mistakesAfter: mistakeCounts(remaining),
+  };
 }
 
 

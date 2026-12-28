@@ -792,6 +792,27 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   }
   console.log("通过 · 思维训练 12 项高屏和小屏纵向布局，图形旋转答前答后选项同位");
 
+  await call("Emulation.setDeviceMetricsOverride", { ...smallPhone, height: 450 });
+  for (const [game, mode, control] of [
+    ["guess", undefined, mind("guess-check")],
+    ["sudoku", undefined, mind("sudoku-check")],
+    ["rotate", "level4", '.rotation-tile:last-child'],
+  ]) {
+    if (game === "sudoku") {
+      await page("mind/sudoku");
+      await click('[data-sudoku-start] button[type="submit"]');
+    } else await launch(game, mode);
+    await exist(control);
+    assert.equal(await js("document.scrollingElement.scrollHeight <= innerHeight + 1"), true, `${game} 题页无纵向滚动`);
+    assert.equal(await js(`(() => {
+      const button = document.querySelector(${JSON.stringify(control)});
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })()`), true, `${game} 在 320×450 首屏可直接点按`);
+  }
+  console.log("通过 · 极短屏下猜数字、数独和图形配对的答题操作可直接点击");
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+
   await page("reasoning");
   await click('a[href="#reasoning-run"].primary');
   await textMatch(".training-title strong", /多级数列/, "离线重开后保留数字推理草稿");

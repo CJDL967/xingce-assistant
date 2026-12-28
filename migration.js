@@ -1,7 +1,7 @@
 import { openDraftSlot } from "./draft-storage.js";
-import { closeSyncedDraft } from "./draft-sync.js";
+import { closeSyncedDraft, discardSyncedDraft } from "./draft-sync.js";
 import { analysisTypes, defaultCustom, difficultyLabels, fillQuestionLimits, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, validateCustom } from "./calculation.js";
-import { clearPractice, isCorrect, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
+import { deletePracticeRuns, isCorrect, practiceDeletionImpact, practiceHistory, practiceRuns, storeAttempts, summarize } from "./learning.js";
 
 import { displayAnswer, formatFormula, formatMathText, mathElement, mathFraction as fraction, mathIdentifier as variable, mathOperator as operator } from "./math-notation.js";
 
@@ -131,7 +131,7 @@ function loadTableDraft(raw) {
   } catch { return {}; }
 }
 
-export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, attempts, changed, draftClosed }) {
+export function createMigration({ view, escape, time, icon, heading, emptyState, ruleNote, openModal, preferenceChoices, preferenceSwitch, material, notify, render, savePreset, launchPreset, startSkill, reviewActions, answerRangeText, removedMistakes, attempts, changed, draftClosed }) {
   const pref = loadPreferences();
   const top = (title, detail, back = "home") => heading(title, detail, back);
   const notation = text => formatMathText(text, escape);
@@ -160,6 +160,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
   const histories = Object.fromEntries(Object.keys(titles).map(mode => [mode, { page: 1, label: "" }]));
   let historyMode;
   let historyDetail;
+  let managingHistory = false;
+  const selectedHistory = new Set();
   const alphabetic = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
   function savePreferences() {
@@ -710,21 +712,102 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${link(back, sourceAttempt ? "返回错题本" : "返回")}</div>${errorSlot}</div>`;
   }
 
+  const historyAccuracy = value => value === null ? "—" : `${Math.round(value * 100)}%`;
+
+  function updateHistorySelection() {
+    const checks = [...view.querySelectorAll("[data-history-select]")];
+    const count = view.querySelector("#history-selected");
+    if (!count) return;
+    count.textContent = `已选 ${selectedHistory.size} 组`;
+    view.querySelector('[data-m="history-select-page"]').textContent =
+      checks.every(input => input.checked) ? "取消选择本页" : "全选本页";
+    view.querySelector('[data-m="delete-selected-history"]').disabled = selectedHistory.size === 0;
+  }
+
+  function confirmHistoryDelete(mode, selected) {
+    const impact = practiceDeletionImpact(attempts(), mode, selected, removedMistakes());
+    if (!impact.groups.length) return;
+    const { groups, ids, answered, before, after, mistakesBefore, mistakesAfter } = impact;
+    const omitted = ids.size - answered;
+    const rows = [
+      ["累计答题", `${before.total} → ${after.total}`],
+      ["正确率", `${historyAccuracy(before.accuracy)} → ${historyAccuracy(after.accuracy)}`],
+      ["平均用时", `${time(before.average)} → ${time(after.average)}`],
+      ["待复习错题", `${mistakesBefore.open} → ${mistakesAfter.open}`],
+      ["已掌握错题", `${mistakesBefore.mastered} → ${mistakesAfter.mastered}`],
+    ];
+    const dialog = show(`删除 ${groups.length} 组练习？`, `
+      <div class="history-deletion-impact">
+        <p>将删除 <strong>${answered} 条作答</strong>${omitted ? `和 ${omitted} 条未作答记录` : ""}，删除后无法撤销。已绑定账号时会同步到其他设备。</p>
+        <h3>本机学习统计与错题本的变化</h3>
+        <dl class="history-impact-values">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>
+        <p>错题本会按剩余作答重新判断。删掉唯一一次错答，题目会移出；删掉之后答对的记录，题目可能回到待复习。</p>
+      </div>${errorSlot}
+      <div class="action-row">${btn("close", "取消", "secondary", "autofocus")}${btn("confirm-delete-history", "删除题组", "danger-button")}</div>`);
+    dialog.querySelector('[data-m="confirm-delete-history"]').onclick = async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      const { ids: latestIds, groups: latestGroups, ...latest } = practiceDeletionImpact(attempts(), mode, selected, removedMistakes());
+      const { ids: reviewedIds, groups: reviewedGroups, ...reviewed } = impact;
+      const changedPreview = latestGroups.length !== reviewedGroups.length ||
+        latestIds.size !== reviewedIds.size || [...latestIds].some(id => !reviewedIds.has(id)) ||
+        JSON.stringify(latest) !== JSON.stringify(reviewed);
+      try {
+        if (changedPreview || !await deletePracticeRuns(mode, new Set(groups.map(run => run.id)), ids)) {
+          dialog.close();
+          await changed();
+          if (currentPage === "history" && historyMode === mode) {
+            redraw();
+            confirmHistoryDelete(mode, selected);
+          }
+          notify("练习记录已更新，请重新核对。");
+          return;
+        }
+        for (const run of groups) {
+          // A reasoning group can already have saved answers while its draft is open.
+          try { if (run.mode === "reasoning") discardSyncedDraft(run.id); }
+          catch { /* Recorded answers have already been removed. */ }
+        }
+        await changed();
+        dialog.close();
+        if (currentPage === "history" && historyMode === mode) {
+          selectedHistory.clear();
+          redraw();
+          view.querySelector('[data-history-filter]')?.focus({ preventScroll: true });
+        }
+        notify(`已删除 ${groups.length} 组练习。`);
+      } catch {
+        button.disabled = false;
+        if (dialog.open) message("删除未完成，请重试。", dialog);
+      }
+    };
+  }
+
   function history(mode) {
     if (!Object.hasOwn(titles, mode)) mode = "calc";
+    if (historyMode !== mode) {
+      managingHistory = false;
+      selectedHistory.clear();
+    }
     historyMode = mode;
     const state = histories[mode];
     const history = practiceHistory(attempts(), mode, state.label, state.page);
     const { all, matching, visible, page, pages, overallStats, filteredStats } = history;
     state.page = page;
+    const available = new Set(matching.map(run => run.id));
+    for (const id of selectedHistory) if (!available.has(id)) selectedHistory.delete(id);
     const knownLabels = mode === "calc" ? Object.values(presets) :
       mode === "practical" ? ["随机", "拉动增长"] : mode === "fill" ? Object.values(analysisTypes) : ["综合训练"];
     const labels = [...new Set([...knownLabels, ...all.map(run => run.label)])];
     const accuracy = filteredStats.accuracy === null ? "—" : `${Math.round(filteredStats.accuracy * 100)}%`;
     return `${top("练习历史", titles[mode], mode)}
+      <div class="practice-history-tools">
       <div class="history-controls">${field("按题型筛选", `<select data-history-filter>
         ${option("", "全部题型", state.label)}${labels.map(label => option(escape(label), escape(label),
           escape(state.label))).join("")}</select>`)}</div>
+        ${matching.length || managingHistory ? btn("manage-history", managingHistory ? "完成选择" : "批量管理",
+          "secondary", `aria-pressed="${managingHistory}"`) : ""}
+      </div>
       <section class="surface config-panel history-summary">${mode === "practical" ?
         `<dl class="summary-list"><div><dt>累计题数</dt><dd>${overallStats.total}</dd></div>
           <div><dt>答对</dt><dd>${overallStats.correct}</dd></div><div><dt>平均每题</dt><dd>${time(overallStats.average)}</dd></div></dl>
@@ -732,19 +815,29 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
             style="--accuracy:${(filteredStats.accuracy ?? 0) * 100}%"></div>
             <p class="muted">筛选正确率 <strong>${accuracy}</strong><br>正确 ${filteredStats.correct} · 错误 ${filteredStats.total - filteredStats.correct}</p></div>` : ""}` :
         `<p>总正确率 <strong>${accuracy}</strong></p>`}
-      </section><section aria-label="分组记录" class="review-list">${visible.length ? visible.map(run => {
+      </section>
+      ${managingHistory && visible.length ? `<div class="history-selection action-row">
+        <span id="history-selected" role="status">已选 ${selectedHistory.size} 组</span>
+        ${btn("history-select-page", visible.every(run => selectedHistory.has(run.id)) ? "取消选择本页" : "全选本页")}
+        ${btn("delete-selected-history", "删除所选", "danger-button", selectedHistory.size ? "" : "disabled")}
+      </div>` : ""}
+      <section aria-label="分组记录" class="review-list">${visible.length ? visible.map(run => {
         const summary = summarize(run.entries);
         const date = new Date(run.started);
-        return `<article class="surface history-row"><div><h2>${escape(run.label)}</h2>
+        return `<article class="surface history-row">
+          ${managingHistory ? `<label class="history-run-select">
+            <input type="checkbox" data-history-select value="${escape(run.id)}" ${selectedHistory.has(run.id) ? "checked" : ""}>
+            <span class="sr-only">选择 ${escape(run.label)} ${alphabetic.format(date)}</span>
+          </label>` : ""}<div><h2>${escape(run.label)}</h2>
           <p><time datetime="${date.toISOString()}">${alphabetic.format(date)}</time>${mode === "practical" ? ` · ${escape(run.settings)}` : ""}</p>
           <p><strong>答对 ${summary.correct} / ${run.amount} 题</strong> · ${time(summary.elapsed)}</p></div>
-          <a class="secondary history-detail" data-history-detail href="#detail/${encodeURIComponent(run.id)}">详情${icon("arrow")}</a></article>`;
+          ${managingHistory ? "" : `<a class="secondary history-detail" data-history-detail href="#detail/${encodeURIComponent(run.id)}">详情${icon("arrow")}</a>`}</article>`;
       }).join("") : emptyState("book", "暂无数据", state.label ? "所选题型还没有练习记录。" : "完成一组练习后，记录会显示在这里。",
         state.label ? btn("reset-history-filter", "查看全部题型") : link(mode, "前往练习"))}</section>
       ${all.length ? `<div class="history-footer">
         ${pages > 1 ? `<nav class="history-pagination" aria-label="练习历史分页">${btn("prev-history", "上一页", "secondary", page <= 1 ? "disabled" : "")}
         <span>第 ${page} / ${pages} 页</span>${btn("next-history", "下一页", "secondary", page >= pages ? "disabled" : "")}</nav>` : ""}
-        <span>共 ${matching.length} 条</span>${btn("clear-history", "清除记录", "quiet danger-action")}</div>` : ""}
+        <span>共 ${matching.length} 条</span>${managingHistory ? "" : btn("clear-history", "清除全部记录", "quiet danger-action")}</div>` : ""}
       ${mode === "practical" ? ruleNote("累计文字保留全部记录，饼图随所选题型变化。其他筛选细则待核验。") : ""}`;
   }
 
@@ -1101,7 +1194,14 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       updateCustomFields();
       return;
     }
+    if (input.matches("[data-history-select]")) {
+      if (input.checked) selectedHistory.add(input.value);
+      else selectedHistory.delete(input.value);
+      updateHistorySelection();
+      return;
+    }
     if (input.matches("[data-history-filter]")) {
+      selectedHistory.clear();
       histories[historyMode] = { page: 1, label: input.value };
       redraw();
       view.querySelector("[data-history-filter]")?.focus();
@@ -1376,28 +1476,34 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         break;
       case "reset-history-filter":
         histories[historyMode] = { page: 1, label: "" };
+        selectedHistory.clear();
         redraw();
         view.querySelector("[data-history-filter]")?.focus();
         break;
-      case "clear-history":
-        show("清除本模块练习记录？", `<p>该模块的分组练习及其错题、统计记录会一起移除。此操作无法撤销。</p>${errorSlot}
-          <div class="action-row">${btn("close", "取消", "secondary", "autofocus")}${btn("confirm-clear", "清除记录", "danger-button")}</div>`);
+      case "manage-history":
+        managingHistory = !managingHistory;
+        selectedHistory.clear();
+        redraw();
+        view.querySelector('[data-m="manage-history"]')?.focus({ preventScroll: true });
         break;
-      case "confirm-clear":
-        button.disabled = true;
-        try {
-          await clearPractice(historyMode);
-          await changed();
-          close();
-          histories[historyMode].page = 1;
-          redraw(true);
-        } catch {
-          button.disabled = false;
-          message("清除失败。");
+      case "history-select-page": {
+        const checks = [...view.querySelectorAll("[data-history-select]")];
+        const select = !checks.every(input => input.checked);
+        for (const input of checks) {
+          input.checked = select;
+          if (select) selectedHistory.add(input.value);
+          else selectedHistory.delete(input.value);
         }
+        updateHistorySelection();
+        break;
+      }
+      case "delete-selected-history": confirmHistoryDelete(historyMode, new Set(selectedHistory)); break;
+      case "clear-history":
+        confirmHistoryDelete(historyMode, new Set(practiceRuns(attempts(), historyMode).map(run => run.id)));
         break;
       case "table-mode":
         if (value === table.mode) break;
+        if (button.closest("dialog[open]")) close();
         if (isGuidedTable()) saveTableInput(true);
         table.scrollTop = view.querySelector(".one-table-data")?.scrollTop ?? table.scrollTop ?? 0;
         table = tableModes[value] ??= newTable(value);
@@ -1426,7 +1532,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
         showTableOverview();
         break;
       case "table-tools":
-        show("练习工具", `<div class="practice-tools">${nativeKeyboardTool()}</div>`);
+        show("练习工具", `<div class="practice-tools">${nativeKeyboardTool()}
+          ${btn("table-mode", "切换到自定义", "secondary", 'data-value="custom"')}</div>`);
         break;
       case "field-save-next": nextTableField(); break;
       case "table-formula": {
@@ -1499,6 +1606,10 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     },
     render(page, key, sourceAttempt) {
       clearInterval(timer);
+      if (currentPage === "history" && page !== "history") {
+        managingHistory = false;
+        selectedHistory.clear();
+      }
       if (currentPage === "detail" && page === "history" && historyDetail) {
         const previousDetail = historyDetail;
         historyDetail = undefined;

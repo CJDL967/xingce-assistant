@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { analysisTypes, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, roundedDivision, validateCustom } from "../calculation.js";
-import { acceptedAnswerRange, isCorrect, memorySchedule, parseBackup, practiceHistory, practiceRuns, reviewQueues, serializeBackup, summarize, weekActivity, wrongQuestions } from "../learning.js";
+import { acceptedAnswerRange, isCorrect, memorySchedule, parseBackup, practiceDeletionImpact, practiceHistory, practiceRuns, reviewQueues, serializeBackup, summarize, weekActivity, wrongQuestions } from "../learning.js";
 import { generateQuestion } from "../questions.js";
 
 function random(seed) {
@@ -10,6 +10,27 @@ function random(seed) {
     return seed / 4294967296;
   };
 }
+
+test("删除题组预览重算统计与待复习/已掌握，保留已有错题移除记录", () => {
+  const question = generateQuestion("toFraction", random(8));
+  const removed = { ...question, key: "previously-removed" };
+  const other = { ...question, key: "only-miss-in-deleted-run" };
+  const miss = question.options.find(option => option !== question.answer);
+  const attempts = [
+    { id: "a", at: 1, elapsed: 1000, question, selected: miss, run: { id: "earlier", mode: "calc", position: 1 } },
+    { id: "b", at: 2, elapsed: 2000, question, selected: question.answer, run: { id: "selected", mode: "calc", position: 1 } },
+    { id: "c", at: 3, elapsed: 2000, question: other, selected: miss, run: { id: "selected", mode: "calc", position: 2 } },
+    { id: "d", at: 4, elapsed: 1000, question: removed, selected: miss, run: { id: "unselected", mode: "fill", position: 1 } },
+  ];
+  const impact = practiceDeletionImpact(attempts, "calc", new Set(["selected", "unselected"]), { [removed.key]: 4 });
+  assert.deepEqual(impact.groups.map(group => group.id), ["selected"]);
+  assert.deepEqual([...impact.ids], ["b", "c"]);
+  assert.equal(impact.answered, 2);
+  assert.deepEqual(impact.before, { total: 4, correct: 1, accuracy: .25, average: 1500, elapsed: 6000 });
+  assert.deepEqual(impact.after, { total: 2, correct: 0, accuracy: 0, average: 1000, elapsed: 2000 });
+  assert.deepEqual(impact.mistakesBefore, { open: 1, mastered: 1 });
+  assert.deepEqual(impact.mistakesAfter, { open: 1, mastered: 0 });
+});
 
 test("百化分与分化百的选项唯一，换算正确", () => {
   const rng = random(350);
