@@ -723,10 +723,13 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
     id, game: index === 0 ? "text" : "rotate", mode: index === 0 ? "standard" : "level2",
     score: 4, total: 5, elapsed: 5000, at: 1700000000000 + index, passed: true,
   }));
+  activityFixtures[0].review = [{ prompt: "找出不同的字", answer: "第 2 格", expected: "第 2 格", elapsed: 1200, outcome: "right" }];
   await js(`import("./activities.js").then(api => api.storeActivities(${JSON.stringify(activityFixtures)}))`);
   await until(() => activityIds.every(id => fixture.records.has(`activity:${id}`)), "三条训练历史已上传");
   await navigate(0);
   await until(async () => { const records = await games(); return activityIds.every(id => records.includes(id)); }, "另一设备已保存这三条训练历史");
+  assert.deepEqual(await js(`import("./activities.js").then(async api => (await api.readActivities())
+    .find(item => item.id === "${activityIds[0]}").review)`), activityFixtures[0].review);
   await navigate(1);
   await network(true);
   await js('location.hash = "#mind-history"');
@@ -763,7 +766,7 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await until(async () => { const remaining = await games(); return activityIds.every(id => !remaining.includes(id)); }, "另一设备收到删除");
   assert.equal(await js(`import("./activities.js").then(api => api.storeActivities(${JSON.stringify(activityFixtures)}, { fromCloud: true }))`), 0);
   assert.ok((await games()).includes("grid"));
-  console.log("通过 · 思维历史单条删除和取消、按筛选批量删除、断网重开及双端补传，旧备份和迟到成绩不复活");
+  console.log("通过 · 思维作答明细跨端同步，历史删除可取消、筛选后批量删除及断网补传，旧备份和迟到成绩不复活");
 
   const [firstDelete, secondDelete, keep] = ["v81-calc-delete-a", "v81-calc-delete-b", "v81-calc-keep"];
   const deleted = [firstDelete, secondDelete];

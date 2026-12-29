@@ -7,7 +7,26 @@ import { combine, compareGuess, fraction, memoryHit, mentalQuestion, nBackSequen
   rotationQuestion, secretDigits, solution24, spanQuestion, spotQuestion, stroopQuestion, sudoku, sudokuSolutions, tiles, validGuess } from "../mind-model.js";
 import { checkMindSettings, mindFields, modeForSettings } from "../mind-settings.js";
 import { bestTimes, validActivity } from "../activities.js";
+import { mindCheckpoint, restoreMindCheckpoint } from "../mind-session.js";
 import { decodeBackup, serializeBackup } from "../learning.js";
+
+test("思维草稿恢复集合、相对计时和待保存成绩，保留限时交卷的绝对截止时间", () => {
+  const review = [{ prompt: "匹配第 1 张", answer: "第 2 张", expected: "第 2 张", elapsed: 750, outcome: "right" }];
+  const state = { id: "saved-run", game: "rotate", start: 100, pausedAt: 850, settings: {},
+    match: { matched: new Set([0, 1]), wrong: [2, 3] }, mixed: { deadline: 10000 }, review };
+  const raw = mindCheckpoint(state, 1500);
+  const restored = restoreMindCheckpoint(raw, "rotate", 50);
+  assert.equal(50 - restored.start, 750);
+  assert.equal(restored.mixed.deadline, 10000);
+  assert.deepEqual(restored.match.matched, new Set([0, 1]));
+  assert.deepEqual(restored.match.wrong, []);
+  assert.equal(restoreMindCheckpoint(raw, "guess", 50), undefined);
+  assert.equal(restoreMindCheckpoint(mindCheckpoint({ ...state, done: true, resultSave: "saving" }, 1500),
+    "rotate", 50).resultSave, "failed");
+  const entry = { id: state.id, game: "rotate", mode: "level4", at: 1, elapsed: 750, score: 1, total: 1, passed: true, review };
+  assert.deepEqual(decodeBackup(serializeBackup([], [entry])).activities, [entry]);
+  assert.equal(validActivity({ ...entry, review: [{ ...review[0], elapsed: -1 }] }), false);
+});
 
 test("N 步回溯在三个难度生成准确的相同与不同题，计分明细可备份", () => {
   for (const steps of [1, 2, 3, 4]) {

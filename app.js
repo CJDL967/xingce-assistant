@@ -322,6 +322,7 @@ function home() {
     </section>
     ${memoryShortcut()}
     ${resumeGroups([...local, ...pending], openConflicts)}
+    ${mind.resumeShortcut()}
     ${cloudDrafts.length ? `<details class="cloud-draft-group surface" ${cloudDraftsOpen ? "open" : ""}>
       <summary><span class="resume-symbol">${icon("clock")}</span><strong>跨设备草稿</strong>
         <span class="cloud-draft-count">${cloudDrafts.length} 份</span>${icon("arrow")}</summary>
@@ -330,7 +331,7 @@ function home() {
     </div>
     <section class="quick-panel" aria-labelledby="quick-title">
       <h2 id="quick-title">换算速练</h2>
-      <div class="quick-links">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
+      <div class="quick-links surface home-entries">${quick.map(key => `<a href="${trainLink(key)}" class="quick-card">
         <span class="topic-mark ${topics[key].tone}" aria-hidden="true">${topics[key].mark}</span>
         <span class="quick-copy"><strong>${topics[key].name}</strong><small>${key === "toFraction" ? "百分数 → 分数" : "分数 → 百分数"}</small></span>${icon("arrow")}
       </a>`).join("")}</div>
@@ -341,7 +342,7 @@ function home() {
         <a class="text-link" href="#daily">今日设置</a>
         <a class="text-link" href="#mixed">限时计算 ${icon("arrow")}</a>
       </div></div>
-      <div class="topic-grid">${homeModules.map(moduleCard).join("")}</div>
+      <div class="topic-grid surface home-entries">${homeModules.map(moduleCard).join("")}</div>
       ${savedPresets.length ? `<div class="home-presets action-row" role="group" aria-label="最近保存的预设">
         ${savedPresets.slice(0, 3).map(item => `<button class="secondary" type="button" data-preset-start="${escape(item.id)}"
           ${typeof item.detail === "string" && item.detail ? `aria-label="${escape(item.label)} · ${escape(item.detail)}"` : ""}>${escape(item.label)} ${icon("arrow")}</button>`).join("")}</div>` : ""}

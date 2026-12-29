@@ -13,6 +13,7 @@ const temp = await mkdtemp(join(tmpdir(), "xingce-smoke-"));
 const prefix = "/demo/xingce-assistant/";
 const upgradePrefix = "/upgrade/xingce-assistant/";
 const cloud = process.argv.includes("--sync-only") ? cloudFixture() : null;
+const standalone = process.argv.includes("--standalone");
 let release = "v3";
 const currentVersion = /<meta name="app-version" content="([^"]+)">/
   .exec(await readFile(join(root, "index.html"), "utf8"))[1];
@@ -81,7 +82,7 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}${prefix}`;
 const chrome = spawn(process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
-    `--user-data-dir=${temp}`, "about:blank"], { stdio: "ignore" });
+    `--user-data-dir=${temp}`, standalone ? `--app=${url}` : "about:blank"], { stdio: "ignore" });
 let chromeError;
 chrome.on("error", error => { chromeError = error; });
 let socket;
@@ -152,9 +153,9 @@ try {
   const exist = selector => until(() => js(`Boolean(${q(selector)})`), selector);
   const contents = selector => js(`${q(selector)}?.textContent.trim()`);
   const click = async selector => { await exist(selector); await js(`${q(selector)}.click()`); };
-  const pressKey = async (key, code, windowsVirtualKeyCode) => {
+  const pressKey = async (key, code, windowsVirtualKeyCode, text) => {
     const info = { key, code, windowsVirtualKeyCode };
-    await call("Input.dispatchKeyEvent", { type: "keyDown", ...info });
+    await call("Input.dispatchKeyEvent", { type: "keyDown", ...info, text });
     await call("Input.dispatchKeyEvent", { type: "keyUp", ...info });
   };
   const change = (selector, value) => js(`(() => {
@@ -228,6 +229,35 @@ try {
   assert.equal(manifest.errors?.length, 0);
   const manifestData = JSON.parse(manifest.data);
   assert.equal(manifestData.start_url, "./");
+  assert.equal(manifestData.display, "standalone");
+  if (standalone) {
+    assert.equal(await js('matchMedia("(display-mode: standalone)").matches'), true);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const insets = { top: 32, right: 52, bottom: 27, left: 52 };
+    await call("Emulation.setSafeAreaInsetsOverride", { insets });
+    for (const screen of [tabletPortrait, tabletLandscape]) {
+      await call("Emulation.setDeviceMetricsOverride", screen);
+      await page("home");
+      await exist(".dashboard-head");
+      const title = await box(".dashboard-head");
+      const nav = await box(".nav");
+      assert.ok(title.x >= insets.left && title.x + title.width <= screen.width - insets.right + 1);
+      assert.ok(nav.y >= insets.top);
+      assert.equal(await js('getComputedStyle(document.querySelector(".nav")).display'), "flex");
+      await page("train/toFraction");
+      await exist(".conversion-training #next");
+      const toolbar = await box(".training-toolbar");
+      const next = await box(".conversion-training #next");
+      assert.ok(toolbar.y >= insets.top && next.y + next.height <= screen.height - insets.bottom);
+      assert.ok(next.x >= insets.left && next.x + next.width <= screen.width - insets.right + 1);
+    }
+    await call("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 0, left: 0 } });
+    await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await call("Emulation.setDeviceMetricsOverride", desktop);
+    await page("home");
+    await exist(".home-grid");
+    console.log("通过 · 独立窗口模式模拟 iPad 横竖屏安全区，顶部导航和答题按钮都保持可见");
+  }
   const largeIcons = manifestData.icons.filter(icon => icon.sizes === "512x512");
   assert.equal(largeIcons.length, 1);
   assert.deepEqual(largeIcons[0].purpose.split(" ").sort(), ["any", "maskable"]);
@@ -343,6 +373,24 @@ try {
     await writeFile(process.env.XINGCE_PHONE_SCREENSHOT, Buffer.from(snap.data, "base64"));
   }
   assert.deepEqual(homeEntries, Array(6).fill(true), "小屏首页的六个训练入口都位于首屏底栏上方");
+  for (const scheme of ["light", "dark"]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    for (const hash of ["mistakes", "stats", "settings"]) {
+      await page(hash);
+      await exist(`#view[data-page="${hash}"]`);
+      assert.equal(await js("getComputedStyle(document.body).backgroundImage"), "none", `${scheme} ${hash} 使用纯色背景`);
+      assert.equal(await js('getComputedStyle(document.querySelector("#view > .page-heading")).backgroundColor'),
+        "rgba(0, 0, 0, 0)", `${scheme} ${hash} 标题与页面使用同一背景`);
+    }
+  }
+  await page("home");
+  await exist(".home-grid");
+  assert.equal(await js("getComputedStyle(document.body).backgroundImage"), "none");
+  for (const [selector, count] of [[".quick-links", 2], [".home-modules .topic-grid", 4]]) {
+    assert.equal(await js(`${q(selector)}.children.length`), count);
+    assert.equal(await js(`getComputedStyle(${q(selector)}.firstElementChild).backgroundColor`), "rgba(0, 0, 0, 0)");
+    assert.notEqual(await js(`getComputedStyle(${q(selector)}).backgroundColor`), "rgba(0, 0, 0, 0)");
+  }
   const fontSize = selector => js(`getComputedStyle(${q(selector)}).fontSize`);
   assert.equal(await fontSize(".quick-panel h2"), await fontSize("#modules-title"));
   assert.equal(await fontSize(".quick-copy strong"), await fontSize(".topic-copy strong"));
@@ -1349,18 +1397,43 @@ try {
   console.log("通过 · 一表通练习、填空自定义题量校验与刷新保留、自定义 3 题的进度、结算和历史");
 
   await page("practical");
-  const practicalType = '.config-panel select[name="type"]';
+  const practicalType = '[data-m="practical-types"]';
+  const typeDialog = ".type-dialog[open]";
   assert.doesNotMatch(await contents(".config-panel"), /规则与核验说明|待核验/);
   assert.match((await glassStyles(practicalType))[1], /linear-gradient/);
   assert.ok((await box(practicalType)).height >= 44);
-  await change(practicalType, "average");
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await tap(practicalType);
+  await exist(typeDialog);
+  assert.equal(await js('document.querySelectorAll(".type-option").length'), 8);
+  assert.equal(await contents('.type-option[aria-pressed="true"]'), "随机");
+  await exist('.type-option[aria-pressed="true"] .i-check');
+  await js('document.querySelector(".type-dialog").getAnimations().forEach(animation => animation.finish())');
+  await tap('.type-option[data-value="average"]');
+  await until(async () => await contents(practicalType) === "平均数增长率", "触控选择题型");
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
   await call("Emulation.setDeviceMetricsOverride", desktop);
   let picker = await box(practicalType);
   assert.ok(picker.width <= 370 && picker.width < (await box(".config-panel")).width / 2);
   await call("Page.reload", { ignoreCache: false });
   await exist(practicalType);
-  assert.equal(await js(`${q(practicalType)}.selectedOptions[0].text`), "平均数增长率");
-  await change(practicalType, "random");
+  assert.equal(await contents(practicalType), "平均数增长率");
+  await js(`${q(practicalType)}.focus()`);
+  await pressKey("Enter", "Enter", 13, "\r");
+  await exist(typeDialog);
+  assert.equal(await js('document.activeElement.dataset.value'), "average");
+  assert.deepEqual(await js(`[...document.querySelectorAll(".type-option")].map(el => {
+    const reference = el.getAttribute("aria-pressed") === "true" ? document.querySelector(".nav [aria-current]") : document.body;
+    return getComputedStyle(el).color === getComputedStyle(reference).color;
+  })`), Array(8).fill(true));
+  await pressKey("Escape", "Escape", 27);
+  await until(() => js(`!document.querySelector(".type-dialog[open]") && document.activeElement === ${q(practicalType)}`), "取消选题型时恢复焦点");
+  assert.equal(await contents(practicalType), "平均数增长率");
+  await pressKey("Enter", "Enter", 13, "\r");
+  await exist(typeDialog);
+  await pressKey("Home", "Home", 36);
+  await pressKey("Enter", "Enter", 13, "\r");
+  assert.equal(await contents(practicalType), "随机");
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   picker = await box(practicalType);
   assert.ok(picker.x >= 0 && picker.x + picker.width <= smallPhone.width);

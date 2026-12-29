@@ -249,6 +249,26 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     dialogState = undefined;
   }
 
+  function showPracticalTypes() {
+    const modal = show("选择题型", `<div class="type-menu" role="group" aria-label="题型">
+      ${Object.entries(practicalTypes).map(([key, label]) => {
+        const selected = key === pref.practical.type;
+        return btn("set-practical-type", `<span>${label}</span>${selected ? icon("check") : ""}`, "type-option",
+          `data-value="${key}" aria-pressed="${selected}"${selected ? " autofocus" : ""}`);
+      }).join("")}</div>`);
+    modal.classList.add("type-dialog");
+    modal.setAttribute("closedby", "any");
+    const options = [...modal.querySelectorAll(".type-option")];
+    modal.addEventListener("keydown", event => {
+      const index = options.indexOf(event.target);
+      if (index < 0) return;
+      const target = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: options.length - 1 }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      options[(target + options.length) % options.length].focus();
+    });
+  }
+
   function configure(page) {
     const values = pref[page];
     const practical = page === "practical";
@@ -283,7 +303,9 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       ${calc && ["times11", "times15"].includes(values.selected) ? '<p class="muted">两位数固定乘法共有 90 道不同的算式，超过 90 题后会出现重复题。</p>' : ""}
       </section>`}
       <section class="surface config-panel"><h2>练习设置</h2>
-      ${practical ? field("题型", `<select name="type" data-pref>${select(practicalTypes, values.type)}</select>`) : ""}
+      ${practical ? `<div class="field type-field"><span id="practical-type-label">题型</span>
+        ${btn("practical-types", `<span id="practical-type-value">${practicalTypes[values.type] ?? practicalTypes.random}</span>`, "type-trigger",
+          'aria-haspopup="dialog" aria-labelledby="practical-type-label practical-type-value"')}</div>` : ""}
       <details class="practice-more"${openSettings.has(page) ? " open" : ""}><summary>更多设置 <span class="practice-more-value">${escape(settingsSummary)}</span></summary><div class="practice-preferences">
       ${practical ? choices("difficulty", "难度", difficultyLabels) + choices("presentation", "题目呈现方式", { material: "生成文字图表", formula: "直接显示公式" }) :
         choices("layout", "键盘排列", layouts) + (calc || values.quick ? choices("pace", "切题节奏", paces) : "")}
@@ -1349,6 +1371,16 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
       else openSettings.delete(currentPage);
     }
     switch (action) {
+      case "practical-types":
+        showPracticalTypes();
+        break;
+      case "set-practical-type":
+        if (!Object.hasOwn(practicalTypes, value)) break;
+        pref.practical.type = value;
+        savePreferences();
+        view.querySelector("#practical-type-value").textContent = practicalTypes[value];
+        close();
+        break;
       case "quantity-step": {
         if (button.getAttribute("aria-disabled") === "true") break;
         const input = button.closest(".quantity-stepper").querySelector("input");

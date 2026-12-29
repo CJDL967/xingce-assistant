@@ -1,4 +1,5 @@
 import { mindLevel } from "./mind-levels.js";
+import { validMindReview } from "./mind-session.js";
 import { mindNames, nBackLevels, nBackTrials } from "./mind-model.js";
 import { validMindRecordSettings } from "./mind-settings.js";
 import { trackLocalWrite } from "./local-writes.js";
@@ -17,6 +18,7 @@ export function validActivity(entry) {
     typeof entry.passed === "boolean" && (entry.total === 0 || entry.score <= entry.total) &&
     (entry.settings === undefined || validMindRecordSettings(entry.game, entry.mode, entry.settings)) &&
     (entry.settings?.amount === undefined || entry.total === entry.settings.amount) &&
+    (entry.review === undefined || validMindReview(entry.review)) &&
     (entry.rotationReview === undefined || entry.game === "rotate" && entry.mode === "level9" &&
       Array.isArray(entry.rotationReview) && entry.rotationReview.length === entry.total && entry.total <= 30 &&
       entry.rotationReview.every(item => item && ["level2", "level3", "level4", "level5", "level6", "level8"].includes(item.mode) &&

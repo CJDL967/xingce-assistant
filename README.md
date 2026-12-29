@@ -39,6 +39,8 @@ python3 -m http.server 8765 --bind 127.0.0.1
 
 从 v65 起，基础计算、资料分析填空和实战、一表通算随机练习、数字推理、错题复练、今日训练和限时计算的草稿可跨设备续练。两台设备需登录同一同步账号并更新到新版。首页按题组归并续练入口。实际输入、作答或标记后才同步，空白题组留在本机。已同步到本机的草稿也可断网继续。同一题出现不同答案时会保留多个版本，可以选择继续或另存为独立题组。交卷后，旧设备留下的同组草稿会从首页隐藏。可在首页删除整组未提交草稿，其他设备联网后会同步移除，已交卷的历史保留。限时计算保留原截止时间。思维游戏单局和百化分、分化百的逐题快练没有跨设备续练入口。
 
+从 v102 起，思维训练每个项目在本机保留最近一局。刷新或从同一个主屏幕图标重新打开后，可从首页或项目入口继续。练习内返回可保留进度，选择结束训练会放弃该局。图形旋转限时混合保留原截止时间。新版成绩的「作答明细」显示作答、正确答案和耗时，随已完成成绩同步和备份。
+
 本项目在 [sync-config.js](./sync-config.js) 使用 Supabase 项目地址与 publishable key。迁移脚本位于 [supabase/sync.sql](./supabase/sync.sql)。新建后端时，在 SQL Editor 执行脚本，在 Authentication 的 URL Configuration 设置正式应用地址并允许使用的本地预览地址。个人自用时，先确认 Authentication 的 Users 列表中只有自己的已验证账号，再在 Sign In / Providers 关闭新用户注册和匿名登录。邮件登录仅用于已开通的账号。项目限制只有记录所属的已登录用户可以读取及写入。Supabase 默认邮箱服务仅发往项目团队邮箱，供试用验证，使用其他邮箱前需配置自定义 SMTP。[Supabase 邮件服务说明](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ### 500 MB 数据库容量管理
@@ -57,6 +59,7 @@ python3 -m http.server 8765 --bind 127.0.0.1
 npm run check
 npm test
 node scripts/browser-smoke.mjs
+node scripts/browser-smoke.mjs --standalone
 node scripts/browser-smoke.mjs --experience-only
 node scripts/browser-smoke.mjs --memory-only
 node scripts/browser-smoke.mjs --cognition-only
@@ -64,6 +67,8 @@ node scripts/browser-smoke.mjs --sync-only
 ~~~
 
 前两条命令使用 Node.js 20+，浏览器测试使用 Node.js 22+ 和本机 Chrome。浏览器测试默认调用 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome，可用 CHROME_PATH 指向已有可执行文件。测试自行创建临时浏览器配置和本地子路径站点。项目无 npm 依赖，无需运行安装命令。
+
+`--standalone` 使用 Chrome 独立应用窗口运行测试，并模拟 iPad 横竖屏的安全区。
 
 目标设备验收步骤如下。
 
@@ -82,6 +87,7 @@ node scripts/browser-smoke.mjs --sync-only
 | Mac Safari | 在线打开预览，在计算或数字推理答一题并输入下一题。关闭标签页，新开标签页访问预览，首页显示原进度和输入。再用另一标签页修改草稿，确认旧标签页提示冲突并保留现有版本。 |
 | iPhone Safari 主屏幕 App | 打开 HTTPS 预览并添加到主屏幕。确认「离线可用」，开始一组后关闭应用，开飞行模式从图标重开，检查续练、键盘切换和误差范围可读。 |
 | iPad Safari 分屏 | 横屏和窄分屏各做一道有材料的题。检查材料能独立滑动，确定与交卷在首屏，答题卡可只看标记并跳到下一道未答。 |
+| iPad 主屏幕 App | 从已添加的图标进入，分别横屏、竖屏查看顶部导航和沉浸练习。确认状态栏与屏幕边缘没有挡住界面，切换方向后可继续作答。 |
 | iPhone / iPad 旧版升级 | 提前在旧版保留草稿、错题、预设和显示偏好。发布到测试地址后使用「检查更新」，重开并核对全部数据，再断网重开一次。 |
 | 已登录的两台设备 | 一台离线保存预设，联网补传，另一台用同一账号验证预设可开练。删除后检查两端都移除，原练习记录和各自键盘偏好仍保留。 |
 

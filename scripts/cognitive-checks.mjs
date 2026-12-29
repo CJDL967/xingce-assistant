@@ -120,18 +120,44 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   const schulte = (await read(".mind-grid button")).map(Number);
   await click(tile(schulte.indexOf(2)));
   assert.match(await contents(".mind-meta"), /0\/9/);
+  await js(`(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (stores, mode, ...args) {
+      if (mode === "readwrite" && stores.includes("activities")) {
+        IDBDatabase.prototype.transaction = transaction;
+        throw new DOMException("测试首笔成绩保存失败", "QuotaExceededError");
+      }
+      return transaction.call(this, stores, mode, ...args);
+    };
+  })()`);
   for (let i = 1; i <= 9; i++) await click(tile(schulte.indexOf(i)));
+  await exist(mind("retry-result"));
+  assert.equal((await history()).filter(item => item.game === "schulte").length, 0);
+  await call("Page.reload", { ignoreCache: false });
+  await exist(mind("retry-result"));
+  await click(mind("retry-result"));
   await textMatch("dialog[open]", /本次用时[\s\S]*历史最佳[\s\S]*今日最佳/, "舒尔特完成与最佳");
+  assert.equal((await history()).filter(item => item.game === "schulte").length, 1);
   await click("dialog a");
 
   await launch("rolling");
   const roll = (await read(".mind-grid button")).map(Number);
+  await click(`.training-toolbar ${mind("end")}`);
+  await textMatch("dialog[open]", /返回会保留当前进度/, "返回前确认保留或结束训练");
+  await click("dialog " + mind("close"));
+  assert.deepEqual((await read(".mind-grid button")).map(Number), roll);
   await click(tile(roll.indexOf(2)));
   assert.match(await contents(".mind-meta"), /得分 0/);
   await click(tile(roll.indexOf(1)));
   assert.equal(await contents(tile(roll.indexOf(1))), "17");
+  await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await call("Page.navigate", { url });
+  await click('.mind-resume a[href="#mind-run/rolling"]');
+  await textMatch(".mind-meta", /得分 1 · 下一个 2/, "主屏幕入口离线重开续练");
+  assert.equal(await contents(tile(roll.indexOf(1))), "17");
   await click(tile(roll.indexOf(2)));
   assert.equal(await contents(tile(roll.indexOf(2))), "18");
+  await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   // Move the monotonic clock through the real 30 second expiry path without waiting 30 seconds.
   await js('window.nativeNow = performance.now.bind(performance); window.fakeOffset = 30000; performance.now = () => nativeNow() + fakeOffset');
   await textMatch("dialog[open]", /得分 2[\s\S]*历史最高 2/, "滚动舒尔特30秒结算");
@@ -169,6 +195,10 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await js('document.querySelector("#guess-number").focus()');
   await pressKey("Enter", "Enter", 13);
   await textMatch(".feedback", /猜中 0123/, "猜中并保存");
+  await click(".mind-review summary");
+  await exist(".mind-review-list li");
+  assert.match(await contents(".mind-review-list"), /你的作答[\s\S]*0214[\s\S]*正确答案[\s\S]*0123/);
+  assert.ok((await contents(".mind-review-list time")).length > 0);
 
   await js("Math.random = () => 0");
   await launch("twentyfour");
@@ -180,6 +210,9 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await card(2); await op("÷"); await card(0);
   const fraction = `${mind("card")}[data-index="0"] mfrac`;
   await exist(fraction);
+  await call("Page.reload", { ignoreCache: false });
+  await exist(fraction);
+  await js("window.nativeRandom = Math.random; Math.random = () => 0");
   assert.equal(await contents(`${fraction} > :first-child`), "8");
   assert.equal(await contents(`${fraction} > :last-child`), "3");
   await click(mind("reset-cards"));
@@ -206,7 +239,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await click(`${mind("switch-mode")}[data-mode="challenge"]`);
   assert.ok((await read(mind("card"))).map(Number).some(value => value >= 10));
   await js("Math.random = nativeRandom");
-  console.log("通过 · 舒尔特3×3完成、滚动计时换数、瞬间记忆遮盖与误点、猜数字、24点模式/提示/重置与整组");
+  console.log("通过 · 舒尔特3×3结算及保存失败重试、滚动计时换数及退出确认、瞬间记忆、猜数字、24点整组");
 
   await page("thinking");
   await textMatch('a[href="#mind/text"]', /文字找茬/, "文字找茬入口名称");
@@ -294,6 +327,12 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
 
   await launchLegacy("rotate");
   for (let i = 0; i < 5; i++) {
+    if (i === 1) {
+      const pattern = await js('document.querySelector(".rotation-original").innerHTML');
+      await call("Page.reload", { ignoreCache: false });
+      await exist(".rotation-original");
+      assert.equal(await js('document.querySelector(".rotation-original").innerHTML'), pattern);
+    }
     const cells = await js('[...document.querySelectorAll(".rotation-original i")].map(el => el.classList.contains("filled"))');
     const correct = [6, 3, 0, 7, 4, 1, 8, 5, 2].map(index => cells[index]).toString();
     const options = await js('[...document.querySelectorAll(".rotation-choices button")].map(button => [...button.querySelectorAll("i")].map(el => el.classList.contains("filled")).toString())');
@@ -345,6 +384,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await page("mind-history");
   const saved = await until(async () => { const rows = await history(); return rows.length === 11 && rows; }, "思维训练十一项历史");
   assert.equal(new Set(saved.map(item => item.game)).size, 11);
+  assert.ok(saved.every(item => item.review?.length && item.review.every(row => Number.isInteger(row.elapsed) && row.elapsed >= 0)));
+  assert.equal(await js('Promise.all([import("./activities.js"), import("./learning.js")]).then(async ([store, backup]) => {const history = await store.readActivities(); return backup.decodeBackup(backup.serializeBackup([], history)).activities.length; })'), 11);
   await until(async () => (await read(".history-row h2")).includes("文字找茬"), "历史显示文字找茬");
   const back = saved.find(item => item.game === "nback");
   assert.deepEqual([back.mode, back.score, back.wrong, back.missed], ["2", 16, 1, 1]);
@@ -354,6 +395,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await textMatch("h1", /思维训练历史/, "离线打开思维记录");
   await exist(".history-row");
   assert.equal((await history()).length, 11);
+  await click(".mind-history-row .mind-review summary");
+  await exist(".mind-history-row .mind-review-list dd");
 
   const customForm = "[data-mind-custom]";
   const configure = async (game, values) => {
@@ -765,7 +808,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await textMatch(".history-list, main", /闪电心算/, "新版成绩可在历史查看");
   console.log("通过 · 9×9 数独操作、闪电心算三类十屏流程、瞬间记忆七档、斯特鲁普九档入口及配对、图形旋转大图分解五题、多组匹配 8 组和离线成绩");
 
-  for (const metrics of [{ width: 1440, height: 900, mobile: false }, smallPhone]) {
+  for (const metrics of [{ width: 1440, height: 900, mobile: false },
+    { width: 820, height: 1180, mobile: true }, { width: 1180, height: 820, mobile: true }, smallPhone]) {
     await call("Emulation.setDeviceMetricsOverride", { deviceScaleFactor: 1, ...metrics });
     for (const [game, mode, control] of [
       ["schulte", "3", ".mind-countdown"],
@@ -791,7 +835,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
       assert.equal(await fitsViewport(control), true, `${game} 主要答题操作在首屏（${metrics.width}px）`);
     }
   }
-  console.log("通过 · 思维训练 12 项高屏和小屏纵向布局，图形旋转答前答后选项同位");
+  console.log("通过 · 思维训练 12 项桌面、iPad 横竖屏和小屏纵向布局，图形旋转答前答后选项同位");
 
   await call("Emulation.setDeviceMetricsOverride", { ...smallPhone, height: 450 });
   for (const [game, mode, control] of [

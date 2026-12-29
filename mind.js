@@ -3,6 +3,8 @@ import { flashLevelQuestion, mindLevel, mindLevels, rotationLevelQuestion, stroo
 import { bestTimes, deleteActivities, readActivities, storeActivities } from "./activities.js";
 import { formatFormula, formatMathText } from "./math-notation.js";
 import { checkMindSettings, mindFields, modeForSettings, standardMode } from "./mind-settings.js";
+import { openDraftSlot } from "./draft-storage.js";
+import { mindCheckpoint, mindReviewLimit, restoreMindCheckpoint } from "./mind-session.js";
 import { combine, compareGuess, fraction, inkColors, memoryHit, mentalQuestion, mindGroups, mindNames, operations,
   puzzle24, rollingHit, rotationQuestion, schulteLevels, secretDigits, spotQuestion, stroopQuestion, sudoku, tiles,
   nBackGap, nBackLevels, nBackSequence, spanQuestion, validGuess, writeFraction } from "./mind-model.js";
@@ -27,6 +29,8 @@ const btn = (action, label, cls = "secondary", attrs = "") =>
 const quizGames = ["text", "flash", "stroop", "rotate", "span"];
 const sequenceGames = ["flash", "span"];
 const choiceLabels = ["A", "B", "C", "D"];
+const rotationAnswerIndex = question => Array.isArray(question.answer) ?
+  question.options.findIndex(option => option.join("") === question.answer.join("")) : question.answer;
 const prettyDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const settingsKey = `xingce:mind-custom:${new URL("./", import.meta.url).pathname}`;
 
@@ -71,11 +75,12 @@ function savedCustom() {
   return {};
 }
 
-export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, openModal, notify, render, savePreset, activityHistoryChanged }) {
+export function createMind({ view, escape, time, icon, panelSymbol, heading, emptyState, openModal, notify, render: renderView, savePreset, activityHistoryChanged }) {
   let active;
   let page;
   let tick;
   let advance;
+  let lastCheckpoint = 0;
   let modal;
   let entries = [];
   let hasLoaded = false;
@@ -84,6 +89,51 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   let managingHistory = false;
   const selectedHistory = new Set();
   const custom = savedCustom();
+  const slots = new Map();
+  const checkpointIds = new Map();
+
+  function slot(game) {
+    if (!slots.has(game)) {
+      const storage = openDraftSlot(`${settingsKey}:draft:${game}`, () => notify("本次思维训练暂只能在当前窗口续练。"));
+      storage.read();
+      slots.set(game, storage);
+    }
+    return slots.get(game);
+  }
+
+  function savedRun(game) {
+    const storage = slot(game);
+    const state = restoreMindCheckpoint(storage.read(), game, performance.now());
+    if (state?.done && entries.some(entry => entry.id === state.resultEntry?.id)) {
+      storage.write(null);
+      checkpointIds.delete(game);
+      return undefined;
+    }
+    return state;
+  }
+
+  function checkpoint() {
+    if (active && active.resultSave !== "saved") {
+      lastCheckpoint = performance.now();
+      slot(active.game).write(mindCheckpoint(active, lastCheckpoint));
+      checkpointIds.set(active.game, active.id);
+    }
+  }
+
+  function render(moveFocus = false) {
+    checkpoint();
+    renderView(moveFocus);
+  }
+
+  function resumeLink(state) {
+    if (!state) return "";
+    const detail = modeLabel(state.game, state.mode, state.settings);
+    return `<a class="secondary" href="#mind-run/${state.game}">${state.done ? "查看待保存成绩" : "继续"} ${mindNames[state.game]}${detail ? ` · ${detail}` : ""}${icon("arrow")}</a>`;
+  }
+
+  function newestSavedRun() {
+    return Object.keys(mindNames).map(savedRun).filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)[0];
+  }
 
   async function refresh(update = true) {
     if (loading) await loading;
@@ -110,7 +160,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
 
   function home() {
     const marks = ["target", "grid", "spark", "focus"];
-    return `${heading("思维能力训练", "", "home")}
+    const resume = newestSavedRun();
+    return `${heading("思维能力训练", "", "home")}${resume ? `<div class="action-row mind-resume">${resumeLink(resume)}</div>` : ""}
       <div class="mind-catalog">${mindGroups.map(([group, games], index) => `<section class="surface mind-group"><h2 class="panel-title">${panelSymbol(marks[index])}${group}</h2>
         <div class="mind-links">${Object.entries(games).map(([game, label]) =>
           `<a href="#mind/${game}"><span>${label}</span>${icon("arrow")}</a>`).join("")}</div></section>`).join("")}</div>
@@ -135,6 +186,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
 
   function intro(game) {
     if (!Object.hasOwn(mindNames, game)) return home();
+    const resume = resumeLink(savedRun(game));
     const levels = mindLevels[game];
     const levelCards = (items) => `<div class="mind-levels">${items.map(([mode, level]) =>
       btn("launch", `<strong>${level.label}</strong>${level.detail ? `<small>${level.detail}</small>` : ""}`,
@@ -151,7 +203,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       game === "nback" ? nBackLevels.map(level => btn("launch", `${level}-back`, level === "1" ? "primary" : "secondary", `data-mode="${level}"`)).join("") :
       game === "span" ? btn("launch", "正序", "primary", 'data-mode="forward"') + btn("launch", "倒序", "secondary", 'data-mode="reverse"') :
       btn("launch", "马上开始", "primary", `data-mode="${game === "twentyfour" ? "normal" : "standard"}"`);
-    return `${heading(mindNames[game], info[game], "thinking")}<section class="surface config-panel"><h2>${(levels || ["schulte", "nback"].includes(game)) ? "选择难度" : "训练设置"}</h2>
+    return `${heading(mindNames[game], info[game], "thinking")}${resume ? `<div class="action-row mind-resume">${resume}</div>` : ""}<section class="surface config-panel"><h2>${(levels || ["schulte", "nback"].includes(game)) ? "选择难度" : "训练设置"}</h2>
       ${game === "guess" ? "<p>例如，答案 1234，猜 1234 得 4A0B；猜 4521 得 0A3B。</p>" : ""}
       ${game === "twentyfour" ? "<p>正常模式每张卡小于 10；挑战模式至少一张卡不小于 10。</p>" : ""}
       ${game === "nback" ? "<p>例如 2-back 出现 3、7、3，看到第三个数字时选「相同」。前 N 个数字只需记住。快捷模式有 18 次判断，每次 2.4 秒。</p>" : ""}
@@ -161,6 +213,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
 
   function nextQuiz(state) {
     state.feedback = undefined;
+    state.reviewAt = duration(state);
     const { settings } = state;
     const generators = {
       text: () => spotQuestion(undefined, settings.columns, settings.rows),
@@ -193,11 +246,13 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
 
   function deal(state) {
     state.puzzle = puzzle24(state.mode, { previous: state.puzzle?.key });
+    state.reviewAt = duration(state);
     resetCards(state);
   }
 
   function resetCards(state) {
     state.cards = state.puzzle.values.map(value => fraction(value));
+    state.cardWork = state.puzzle.values.map(String);
     state.selected = undefined;
     state.op = undefined;
     state.feedback = "";
@@ -210,7 +265,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (!settings) return;
     clearTimeout(advance);
     const now = performance.now();
-    active = { game, mode: level ? mode : modeForSettings(game, settings), level, settings, customized: Boolean(options),
+    active = { id: crypto.randomUUID(), game, mode: level ? mode : modeForSettings(game, settings), level, settings, customized: Boolean(options),
+      review: [], reviewAt: 0,
       at: Date.now(), start: now, progress: 0, score: 0, total: 0, mistakes: [], done: false, feedback: "" };
     const state = active;
     if (["schulte", "rolling", "memory"].includes(game)) {
@@ -256,12 +312,78 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       if (state.question.pairs) state.total = 3;
       if (state.match && !state.mixed) state.total = state.question.cards.length / 2;
     }
-    if (move) location.hash = `mind-run/${game}`;
+    if (move) { checkpoint(); location.hash = `mind-run/${game}`; }
     else render(true);
   }
 
   function duration(state) {
     return state.done ? state.elapsed : Math.max(0, Math.round((state.pausedAt ?? performance.now()) - state.start));
+  }
+
+  function recordReview(state, prompt, answer, expected, outcome, figures = {}, elapsed) {
+    const now = duration(state);
+    if (state.review.length < mindReviewLimit) state.review.push({
+      prompt: String(prompt).slice(0, 512), answer: String(answer).slice(0, 512), expected: String(expected).slice(0, 512),
+      elapsed: Math.max(0, Math.round(elapsed ?? now - state.reviewAt)), outcome, ...figures,
+    });
+    state.reviewAt = now;
+  }
+
+  function reviewAnswer(s, value, correct, elapsed) {
+    const q = s.question;
+    const outcome = value === undefined ? "skipped" : correct ? "right" : "wrong";
+    const binary = (value, yes, no) => value === "yes" || value === true ? yes : no;
+    const cell = (cells, index) => `第 ${Number(index) + 1} 格${cells[index] ? `（${typeof cells[index] === "string" ? cells[index] : inkColors[cells[index].ink]}）` : ""}`;
+    let prompt, answer, expected, figures;
+    if (s.game === "text") {
+      prompt = "找出不同的字"; answer = cell(q.cells, value); expected = cell(q.cells, q.answer);
+    } else if (sequenceGames.includes(s.game)) {
+      const digits = q.numbers.map(frame => Array.isArray(frame) ? frame.join("、") : frame).join(" / ");
+      prompt = `${s.game === "flash" ? "求总和" : s.mode === "reverse" ? "倒序复述" : "正序复述"} · ${digits}`;
+      answer = value; expected = q.answer;
+    } else if (s.game === "stroop") {
+      const words = q.cells?.map(item => `${item.framed ? "带框" : ""}${inkColors[item.ink]}色「${inkColors[item.word]}」`).join("、");
+      prompt = q.prompt ? `${q.prompt} ${words}` :
+        `颜色与含义是否一致？${inkColors[q.answer]}色「${inkColors[q.word]}」`;
+      if (s.mode === "standard") {
+        answer = binary(value, "一致", "不一致"); expected = binary(q.answer === q.word, "一致", "不一致");
+      } else if (q.grid) {
+        answer = cell(q.cells, value); expected = cell(q.cells, q.answer);
+      } else if (q.options) {
+        answer = inkColors[value]; expected = inkColors[q.answer];
+      } else {
+        answer = binary(value, "相同", "不同"); expected = binary(q.answer, "相同", "不同");
+      }
+    } else if (q.other) {
+      prompt = "两个图形能否通过旋转重合？";
+      answer = binary(value, "可以", "不可以"); expected = binary(q.answer, "可以", "不可以");
+      figures = { questionFigures: [q.shape, q.other] };
+    } else if (q.matching) {
+      prompt = "找出所有可以旋转重合的图形对";
+      expected = q.cards.flatMap((card, index, cards) =>
+        cards.findIndex(item => item.pair === card.pair) === index ?
+          [`${index + 1} ↔ ${cards.findIndex((item, i) => i !== index && item.pair === card.pair) + 1}`] : []).join("、");
+    } else {
+      const selected = q.options?.[Number(value)];
+      const correctIndex = rotationAnswerIndex(q);
+      const describe = (index, option) => typeof option === "string" ? `${choiceLabels[index]} · ${option}` : choiceLabels[index];
+      prompt = q.prompt ?? (q.mirror ? "如何使图形重合？" : q.decomposition ? "找出不属于大图的区块" :
+        q.turns ? `依次旋转 ${q.turns.join("° → ")}°` : `顺时针旋转 ${q.angle}°`);
+      if (q.cube) prompt += ` · ${q.tiles.map(tile => `${tile.label}（${tile.row + 1}, ${tile.col + 1}）`).join("、")}`;
+      answer = describe(Number(value), selected); expected = describe(correctIndex, q.options?.[correctIndex]);
+      figures = {
+        ...(q.shape ? { questionFigures: q.target ? [q.shape, q.target] : [q.shape] } : {}),
+        ...(Array.isArray(selected) ? { answerFigures: [selected] } : {}),
+        ...(Array.isArray(q.answer) ? { expectedFigures: [q.answer] } : {}),
+      };
+    }
+    recordReview(s, prompt, value === undefined ? "未作答" : answer, expected, outcome, figures, elapsed);
+  }
+
+  function recordSudoku(state, outcome) {
+    const grid = cells => Array.from({ length: state.size }, (_, row) =>
+      cells.slice(row * state.size, (row + 1) * state.size).map(cell => cell || "·").join(" ")).join("\n");
+    recordReview(state, `${state.size}×${state.size} 数独`, grid(state.board), grid(state.solution), outcome);
   }
 
   function resultText(state) {
@@ -283,27 +405,45 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     return `<p class="mind-best muted">历史最佳 ${time(best.best)} · 今日最佳 ${time(best.today)}</p>`;
   }
 
-  async function finish(passed) {
+  function finish(passed) {
     const state = active;
     if (!state || state.done) return;
     state.elapsed = state.game === "rolling" ? state.settings.seconds * 1000 : state.mixed?.expired ? rotationMixedSeconds * 1000 : duration(state);
     state.done = true;
     state.passed = passed;
-    const entry = { id: crypto.randomUUID(), game: state.game, mode: state.mode, elapsed: state.elapsed,
+    state.resultEntry = { id: state.id, game: state.game, mode: state.mode, elapsed: state.elapsed,
       score: state.score, total: state.total, passed, at: Date.now(),
+      review: state.review,
       ...(state.mixed ? { rotationReview: state.mixed.review } : {}),
       ...(state.back ? { wrong: state.back.wrong, missed: state.back.missed } : {}),
       ...(state.customized ? { settings: state.settings } : {}) };
-    entries = [...entries, entry];
-    const persist = storeActivities([entry]);
+    return saveResult(state);
+  }
+
+  async function saveResult(state) {
+    if (state.resultSave === "saving" || state.resultSave === "saved") return;
+    state.resultSave = "saving";
     render();
-    if (["schulte", "rolling"].includes(state.game)) {
+    const entry = state.resultEntry;
+    try {
+      await storeActivities([entry]);
+      state.resultSave = "saved";
+      if (checkpointIds.get(state.game) === state.id) {
+        slot(state.game).write(null);
+        checkpointIds.delete(state.game);
+      }
+      if (!entries.some(item => item.id === entry.id)) entries = [...entries, entry];
+      activityHistoryChanged();
+    } catch {
+      state.resultSave = "failed";
+    }
+    if (active !== state || page !== "mind-run") return;
+    render();
+    if (state.resultSave === "saved" && ["schulte", "rolling"].includes(state.game)) {
       show("训练完成", `<p>${state.game === "schulte" ? `本次用时 ${time(state.elapsed)}` : resultText(state)}</p>${bestLines(state)}`,
         btn("again", state.game === "rolling" ? "重新开始" : "再次训练", "primary") +
         `<a class="secondary" href="#mind/${state.game}">完成训练</a>`);
     }
-    try { await persist; }
-    catch { notify("本次成绩保存失败。"); }
   }
 
   function scoreboard(state) {
@@ -437,7 +577,11 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       return;
     }
     const [first, second] = s.pairSelected;
-    if (q.cells[first].ink === q.cells[second].ink) {
+    const correct = q.cells[first].ink === q.cells[second].ink;
+    const partner = q.cells.findIndex((cell, i) => i !== first && cell.ink === q.cells[first].ink);
+    recordReview(s, `找出与第 ${first + 1} 格墨色相同的格子`, `第 ${second + 1} 格（${inkColors[q.cells[second].ink]}）`,
+      `第 ${partner + 1} 格（${inkColors[q.cells[first].ink]}）`, correct ? "right" : "wrong");
+    if (correct) {
       s.pairMatched.add(first);
       s.pairMatched.add(second);
       s.pairSelected = [];
@@ -490,6 +634,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (!s.mixed) s.progress++;
     const source = cards[previous].shape;
     const target = cards[index].shape;
+    const correctIndex = cards.findIndex((card, i) => i !== previous && card.pair === cards[previous].pair);
+    recordReview(s, `匹配第 ${previous + 1} 张图形卡`, `第 ${index + 1} 张`, `第 ${correctIndex + 1} 张`,
+      index === correctIndex ? "right" : "wrong",
+      { questionFigures: [source], answerFigures: [target], expectedFigures: [cards[correctIndex].shape] });
     const replay = compareRotation(source, target);
     s.replay = { comparisons: [replay] };
     if (replay.differences.length) {
@@ -529,7 +677,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   function rotationChoices(s) {
     const q = s.question;
     return `<div class="answers rotation-choices${q.mirror ? " rotation-classify" : ""}">${q.options.map((item, index) => {
-      const correct = (q.mirror || q.cube ? index : item) === q.answer;
+      const correct = index === rotationAnswerIndex(q);
       return btn("quiz", `<span class="answer-key">${choiceLabels[index]}</span>${Array.isArray(item) ? pattern(item) : item}`,
         `answer ${s.feedback !== undefined && correct ? "correct" : ""}`, `data-value="${index}" ${s.feedback !== undefined ? "disabled" : ""}`);
     }).join("")}</div>`;
@@ -581,6 +729,9 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       s.rotationNotice = "";
       if (placed.length === s.question.pieces.length) {
         s.replay = { note: "三块拼图已完整覆盖目标图形。" };
+        const label = placed.map(item => `拼块 ${s.question.pieces[item.piece].id} · 第 ${item.cells.map(cell => cell + 1).join("、")} 格`).join("；");
+        recordReview(s, "用拼块覆盖目标图形", label, "完整覆盖且没有重叠", "right",
+          { questionFigures: [s.question.area.map(Number)] });
         commitQuiz(s, true);
       }
     }
@@ -652,11 +803,14 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (modal?.open) modal.close();
     const { mixed } = s;
     if (s.feedback === undefined && s.progress < s.total) {
+      reviewAnswer(s, undefined, false);
       recordRotationAnswer(s, "skipped");
       s.progress++;
     }
-    for (let index = s.progress; index < s.total; index++)
+    for (let index = s.progress; index < s.total; index++) {
       mixed.review.push({ mode: mixed.modes[index], outcome: "skipped", elapsed: 0 });
+      recordReview(s, mindLevel("rotate", mixed.modes[index]).detail, "未作答", "未出题", "skipped", {}, 0);
+    }
     s.progress = s.total;
     mixed.expired = expired;
     finish(s.score === s.total);
@@ -685,6 +839,32 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         <strong>${statuses[item.outcome] ?? "—"}</strong><span>${time(item.elapsed)}</span></li>`).join("")}</ul>` :
         '<p class="muted">没有符合条件的题目。</p>'}</div>`;
   }
+
+  function reviewDetails(entry) {
+    return entry?.review?.length ? `<details class="mind-review" data-mind-review="${escape(entry.id)}">
+      <summary>作答明细 · ${entry.review.length} 条</summary><div class="mind-review-body"></div></details>` : "";
+  }
+
+  function reviewRows(rows) {
+    const figures = values => values?.map(cells => pattern(cells, cells.length === 36)).join("") ?? "";
+    const status = { right: "答对", wrong: "答错", skipped: "跳过" };
+    return `<ol class="mind-review-list">${rows.map(row => `<li>
+      <div class="mind-review-heading"><strong>${escape(row.prompt)}</strong><time>${time(row.elapsed)}</time></div>
+      ${row.questionFigures ? `<div class="mind-review-figures">${figures(row.questionFigures)}</div>` : ""}
+      <dl><div><dt>你的作答</dt><dd>${escape(row.answer)}${figures(row.answerFigures)}</dd></div>
+      <div><dt>正确答案</dt><dd>${escape(row.expected)}${figures(row.expectedFigures)}</dd></div></dl>
+      <p class="mind-review-outcome" data-outcome="${row.outcome}">${status[row.outcome]}</p></li>`).join("")}</ol>`;
+  }
+
+  view.addEventListener("toggle", event => {
+    const details = event.target;
+    if (!details.matches("[data-mind-review]") || !details.open) return;
+    const body = details.querySelector(".mind-review-body");
+    if (body.hasChildNodes()) return;
+    const id = details.dataset.mindReview;
+    const entry = active?.resultEntry?.id === id ? active.resultEntry : entries.find(item => item.id === id);
+    if (entry?.review) body.innerHTML = reviewRows(entry.review);
+  }, true);
 
   function quizView(state) {
     const q = state.question;
@@ -760,7 +940,11 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       game === "sudoku" ? sudokuBoard(s) : game === "twentyfour" ? twentyFourView(s) : s.back ? backView(s) : quizView(s);
     const result = s.done ? `<div class="feedback ${s.passed ? "success" : ""}" role="status"><strong>${resultText(s)}</strong></div>
       ${s.mixed ? rotationReviewView(s.mixed) : ""}
-      <div class="action-row">${s.match && s.replay ? btn("rotation-review", "配对解析") : ""}${btn("again", "再练同类题", "primary")}${btn("save-preset", "保存预设")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>` : "";
+      ${s.resultSave === "saving" ? "" : reviewDetails(s.resultEntry)}
+      ${s.resultSave === "saving" ? '<p class="training-note" role="status">正在保存成绩…</p>' :
+        s.resultSave === "failed" ? `<p class="training-note" role="alert">本次成绩暂未保存。</p>
+          <div class="action-row">${btn("retry-result", "重试保存", "primary")}${btn("end", "返回关卡")}</div>` :
+        `<div class="action-row">${s.match && s.replay ? btn("rotation-review", "配对解析") : ""}${btn("again", "再练同类题", "primary")}${btn("save-preset", "保存预设")}<a class="secondary" href="#mind/${game}">返回关卡</a></div>`}` : "";
     const undo = s.pending ? `<div class="action-row">${btn("undo", "撤销作答", "secondary")}</div>` : "";
     const status = s.feedback && !s.done ? `<p class="mind-feedback" role="status">${escape(s.feedback)}</p>` : "";
     const tools = s.done ? "" : `<div class="action-row${game === "rotate" ? " rotation-actions" : ""}">
@@ -774,7 +958,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     const question = s.done ? body : `<div class="mind-stage">${body}</div>
       <div class="mind-dock">${status}${undo}${next24}${tools}</div>`;
     return `<div class="training migrated-training mind-training${game === "guess" || sequenceGames.includes(game) ? " mind-number-training" : ""}${s.back ? " nback-training" : ""}${game === "rotate" ? " rotation-training" : ""}${s.done ? "" : " mind-active"}" data-mind-game="${game}"><header class="training-toolbar glass">
-      <a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>
+      ${s.resultSave === "saved" ? `<a class="tool-button" href="#mind/${game}">${icon("left")}返回</a>` :
+        btn("end", `${icon("left")}返回`, "tool-button", s.resultSave === "saving" ? "disabled" : "")}
       <div class="training-title"><h1 tabindex="-1">${mindNames[game]}</h1>${modeLabel(game, s.mode, s.settings) ? `<span>${modeLabel(game, s.mode, s.settings)}</span>` : ""}</div>
       ${btn("rules", "玩法", "tool-button focus-toggle", 'aria-haspopup="dialog"')}
       </header>
@@ -845,6 +1030,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         <p>${prettyDate.format(item.at)}${modeLabel(item.game, item.mode, item.settings) ? ` · ${modeLabel(item.game, item.mode, item.settings)}` : ""}</p>
         ${item.settings && customDetails(item.game, item.settings) ? `<p class="muted">${customDetails(item.game, item.settings)}</p>` : ""}
         ${item.rotationReview ? `<details class="rotation-history"><summary>逐题复盘</summary>${rotationReviewView({ review: item.rotationReview, filter: "all", sort: "order" }, false)}</details>` : ""}
+        ${reviewDetails(item)}
         ${item.game === "nback" ? `<p>答对 ${item.score} · 误判 ${item.wrong} · 漏答 ${item.missed}</p>` : ""}</div>
         <span class="history-score"><strong>${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}</strong>${time(item.elapsed)}</span>
         ${managingHistory ? "" : btn("history-delete", "删除", "quiet mind-history-remove",
@@ -858,7 +1044,9 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (s.done || s.countdown) return;
     if (s.game === "rolling" && duration(s) >= s.settings.seconds * 1000) return finish(true);
     if (s.game === "memory" && s.initial && s.previewUntil && s.pausedAt === undefined && performance.now() >= s.previewUntil) s.initial = false;
+    const answer = s.board[index];
     const correct = s.game === "rolling" ? rollingHit(s.board, index, s.next) : memoryHit(s.board, index, s.next);
+    recordReview(s, `按顺序找数字 ${s.next}`, `${answer}（第 ${index + 1} 格）`, s.next, correct ? "right" : "wrong");
     if (!correct) {
       s.feedback = "请按顺序点击。";
       if (s.game === "memory") {
@@ -886,6 +1074,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       return;
     }
     const { a, b } = compareGuess(s.secret, s.guess);
+    recordReview(s, `第 ${s.guesses.length + 1} 次猜数字 · ${a}A${b}B`, s.guess, s.secret,
+      a === s.settings.digits ? "right" : "wrong");
     s.guesses.push({ guess: s.guess, a, b });
     s.guess = "";
     if (a === s.settings.digits) {
@@ -917,9 +1107,12 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     }
     s.cards[index] = result;
     s.cards[s.selected] = null;
+    s.cardWork[index] = `(${s.cardWork[s.selected]} ${s.op} ${s.cardWork[index]})`;
     s.selected = undefined;
     s.op = undefined;
     const live = s.cards.filter(Boolean);
+    if (live.length === 1) recordReview(s, s.puzzle.values.join("、"), `${s.cardWork[index]} = ${writeFraction(result)}`,
+      `${s.puzzle.hint} = 24`, result.n === 24 * result.d ? "right" : "wrong");
     if (live.length === 1 && result.n === 24 * result.d) {
       s.score++;
       s.progress++;
@@ -953,24 +1146,37 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       else correct = (value === "yes") === q.answer;
     } else if (q.mirror || q.cube) correct = Number(value) === q.answer;
     else if (q.other) correct = (value === "yes") === q.answer;
-    else correct = q.options[Number(value)] === q.answer;
+    else correct = Number(value) === rotationAnswerIndex(q);
     if (s.game === "stroop") {
-      s.pending = true;
+      s.pending = { value, correct, elapsed: Math.max(0, duration(s) - s.reviewAt) };
       s.feedback = "作答待确认";
       render();
       view.querySelector('[data-mind="undo"]')?.focus({ preventScroll: true });
-      advance = setTimeout(() => {
-        if (active !== s || s.done) return;
-        s.pending = false;
-        commitQuiz(s, correct);
-        render();
-        advance = setTimeout(() => { if (active === s && !s.done) quizNext(); }, 650);
-      }, 1500);
+      resumeAdvance(s);
       return;
     }
     if (s.game === "rotate") prepareRotationReplay(s, Number(value));
+    reviewAnswer(s, value, correct);
     commitQuiz(s, correct);
     render();
+  }
+
+  function resumeAdvance(s) {
+    if (s.game === "twentyfour" && s.locked) {
+      advance = setTimeout(() => next24(s), 650);
+    } else if (s.pending) {
+      advance = setTimeout(() => {
+        if (active !== s || s.done || !s.pending) return;
+        const { value, correct, elapsed } = s.pending;
+        s.pending = undefined;
+        reviewAnswer(s, value, correct, elapsed);
+        commitQuiz(s, correct);
+        render();
+        resumeAdvance(s);
+      }, 1500);
+    } else if (s.game === "stroop" && !s.question.pairs && s.feedback !== undefined) {
+      advance = setTimeout(() => { if (active === s && !s.done) quizNext(); }, 650);
+    }
   }
 
   function commitQuiz(s, correct) {
@@ -1016,9 +1222,18 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (match === null || back.answered || state.pausedAt !== undefined ||
         performance.now() - back.since >= state.settings.interval) return;
     back.answered = true;
-    if ((value === "yes") === match) state.score++;
+    const correct = (value === "yes") === match;
+    reviewBack(state, value === "yes" ? "相同" : "不同", correct ? "right" : "wrong");
+    if (correct) state.score++;
     else back.wrong++;
     render();
+  }
+
+  function reviewBack(state, answer, outcome) {
+    const { items, index, since } = state.back;
+    recordReview(state, `当前 ${items[index].digit} · 往前第 ${state.mode} 个 ${items[index - Number(state.mode)].digit}`,
+      answer, items[index].match ? "相同" : "不同", outcome, {},
+      Math.min(state.settings.interval, performance.now() - since));
   }
 
   function advanceBack(state) {
@@ -1027,7 +1242,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     const now = performance.now();
     const elapsed = now - back.since;
     if (!back.blank && elapsed >= state.settings.interval) {
-      if (back.items[back.index].match !== null && !back.answered) back.missed++;
+      if (back.items[back.index].match !== null && !back.answered) {
+        back.missed++;
+        reviewBack(state, "未作答", "skipped");
+      }
       back.blank = true;
       if (back.index + 1 === back.items.length) return finish(state.score === state.total);
       render();
@@ -1058,13 +1276,15 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     }
     const clock = view.querySelector("#mind-clock");
     if (clock) clock.textContent = time(s.mixed ? Math.max(0, s.mixed.deadline - Date.now()) : s.game === "rolling" ? s.settings.seconds * 1000 - duration(s) : duration(s));
+    if (!document.hidden && !s.pausedAt && performance.now() - lastCheckpoint >= 2000) checkpoint();
   }
 
   document.addEventListener("visibilitychange", () => {
     if (page !== "mind-run" || !active || active.done) return;
-    if (document.hidden) pausePlayback(active);
+    if (document.hidden) { pausePlayback(active); checkpoint(); }
     else if (!view.querySelector("dialog[open]")) resumePlayback(active);
   });
+  window.addEventListener("pagehide", checkpoint);
 
   view.addEventListener("input", event => {
     if (page !== "mind-run") return;
@@ -1073,6 +1293,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       if (event.target.value !== active.guess) event.target.value = active.guess;
     }
     if (event.target.id === "mental-number") active.flashAnswer = event.target.value;
+    if (["guess-number", "mental-number"].includes(event.target.id)) checkpoint();
   });
 
   view.addEventListener("change", event => {
@@ -1212,8 +1433,22 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       case "restart":
         show("重新开始？", "<p>将放弃当前进度。</p>", btn("again", "重新开始", "primary") + btn("close", "取消"));
         break;
+      case "retry-result":
+        if (s?.resultSave === "failed") saveResult(s);
+        break;
       case "end":
-        show("结束本次训练？", "<p>当前进度不会记入历史。</p>", `<a class="primary" href="#mind/${game}">结束训练</a>` + btn("close", "继续训练"));
+        if (s?.resultSave === "failed") {
+          show("离开结果页？", "<p>可以稍后从训练入口重试保存。</p>", `<a class="secondary" href="#mind/${game}">离开</a>` + btn("close", "留在此页", "primary"));
+        } else {
+          show("离开本次训练？", "<p>返回会保留当前进度。结束训练则放弃这一局。</p>",
+            `<a class="secondary" href="#mind/${game}">保留进度并返回</a>` + btn("discard-run", "结束训练", "danger-button") + btn("close", "继续训练", "primary"));
+        }
+        break;
+      case "discard-run":
+        slot(s.game).write(null);
+        checkpointIds.delete(s.game);
+        active = undefined;
+        location.hash = `mind/${game}`;
         break;
       case "close": modal?.close(); break;
       case "rules": show("训练说明", `<p>${info[game]}</p>${s.mixed ? "<p>120 秒内完成 8 题，时间到自动交卷。匹配小题一次配错即计为错题，仍可继续配完。</p>" : ""}${game === "nback" ? `<p>前 N 个数字不计分，每个数字出现后有 ${s.settings.interval / 1000} 秒作答。键盘左箭头选相同，右箭头选不同。</p>` : ""}`, btn("close", "我知道了")); break;
@@ -1231,6 +1466,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         break;
       case "sudoku-show":
         modal?.close();
+        recordSudoku(s, s.board.some(cell => cell === 0) ? "skipped" : "wrong");
         s.board = [...s.solution];
         s.mistakes = [];
         s.selected = undefined;
@@ -1243,10 +1479,12 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         s.feedback = "";
         s.selected = s.givens.indexOf(0);
         s.start = performance.now();
+        s.reviewAt = 0;
         render();
         break;
       case "sudoku-check":
         s.mistakes = s.board.flatMap((cell, i) => cell !== 0 && cell !== s.solution[i] ? [i] : []);
+        recordSudoku(s, s.mistakes.length ? "wrong" : s.board.every(Boolean) ? "right" : "skipped");
         if (s.mistakes.length === 0 && s.board.every(Boolean)) { s.score = 1; finish(true); }
         else {
           render();
@@ -1259,7 +1497,11 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       case "guess-reveal":
         show("显示答案并结束？", "<p>本局将按未猜中保存。</p>", btn("guess-give-up", "看答案", "primary") + btn("close", "取消"));
         break;
-      case "guess-give-up": modal?.close(); finish(false); break;
+      case "guess-give-up":
+        modal?.close();
+        recordReview(s, "查看谜底", s.guess || "未作答", s.secret, "skipped");
+        finish(false);
+        break;
       case "card": useCard(Number(index)); break;
       case "operator": s.op = s.op === value ? undefined : value; render(); break;
       case "next-24": next24(s); break;
@@ -1304,6 +1546,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         break;
       case "rotation-skip":
         if (!expireRotation(s) && s.feedback === undefined) {
+          reviewAnswer(s, undefined, false);
           recordRotationAnswer(s, "skipped");
           s.progress++;
           s.feedback = "已跳过";
@@ -1333,6 +1576,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   });
 
   return {
+    resumeShortcut() {
+      const state = newestSavedRun();
+      return state ? `<div class="action-row mind-resume">${resumeLink(state)}</div>` : "";
+    },
     startPreset({ game, options, level }) {
       if (mindLevel(game, level)) start(game, level, true);
       else if (Object.hasOwn(mindNames, game) && checkMindSettings(game, options).values) start(game, undefined, true, options);
@@ -1340,11 +1587,18 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     },
     refresh,
     render(nextPage, game) {
-      if (nextPage !== "mind-run") {
+      if (nextPage !== "mind-run" || active && active.game !== game) {
         clearInterval(tick);
         tick = undefined;
-        if (page === "mind-run") { clearTimeout(advance); active = undefined; }
-      } else if (active && !tick) tick = setInterval(updateTime, 90);
+        if (page === "mind-run") { checkpoint(); clearTimeout(advance); active = undefined; }
+      }
+      if (nextPage === "mind-run" && Object.hasOwn(mindNames, game)) {
+        if (!active) {
+          active = savedRun(game);
+          if (active && !active.done) resumeAdvance(active);
+        }
+        if (active && !tick) tick = setInterval(updateTime, 90);
+      }
       const entering = page !== nextPage;
       if (page === "mind-history" && entering) {
         managingHistory = false;

@@ -1,11 +1,11 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v96";
+const version = "v102";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
 const paths = [
   "./index.html", "./styles.css", "./app.js", "./draft-storage.js", "./preset-storage.js", "./questions.js", "./learning.js", "./calculation.js", "./migration.js", "./math-notation.js",
-  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind-levels.js", "./rotation-levels.js", "./mind-settings.js", "./mind.js", "./activities.js", "./local-writes.js",
+  "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind-levels.js", "./rotation-levels.js", "./mind-settings.js", "./mind-session.js", "./mind.js", "./activities.js", "./local-writes.js",
   "./sync.js", "./mistake-removals.js", "./sync-config.js", "./sync-state.js", "./sync-preferences.js", "./history-store.js", "./attempt-record.js", "./draft-sync.js",
   "./training-plan.js", "./training-plan-ui.js",
   "./manifest.webmanifest", ...symbols.map(name => `./assets/${name}.png`),
