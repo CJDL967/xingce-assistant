@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { restoreAttempt, splitAttempt } from "../attempt-record.js";
 
 export const cloudScopes = ["/cloud/device-a/", "/cloud/device-b/"];
@@ -11,7 +10,6 @@ export function cloudFixture() {
   const stored = new Map();
   const groups = new Map();
   const pushes = [];
-  const logins = new Map();
   let revision = 0;
   let pulls = 0;
   let password;
@@ -29,28 +27,10 @@ export function cloudFixture() {
       for await (const chunk of request) chunks.push(chunk);
       body = JSON.parse(Buffer.concat(chunks));
     }
-    if (url.pathname === "/auth/v1/otp") {
-      assert.equal(body.email, email);
-      assert.equal(body.create_user, false);
-      assert.equal(body.code_challenge_method, "s256");
-      const redirect = new URL(url.searchParams.get("redirect_to"));
-      logins.set(redirect.pathname, body.code_challenge);
-      return reply(200, {});
-    }
-    if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
-      const challenge = createHash("sha256").update(body.code_verifier).digest("base64url");
-      assert.equal(challenge, logins.get(body.auth_code));
-      return reply(200, session);
-    }
     if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
       if (!password || body.email !== email || body.password !== password) {
         return reply(400, { error_code: "invalid_credentials" });
       }
-      return reply(200, session);
-    }
-    if (url.pathname === "/auth/v1/verify") {
-      assert.equal(body.email, email);
-      assert.equal(body.token, "123456");
       return reply(200, session);
     }
     if (request.headers.authorization !== `Bearer ${token}`) return reply(401, {});
@@ -103,7 +83,7 @@ export function cloudFixture() {
     reply(404, {});
   }
 
-  return { email, records, stored, groups, pushes, logins, serve, pulls: () => pulls,
+  return { email, records, stored, groups, pushes, session, serve, pulls: () => pulls,
     hasPassword: () => Boolean(password), setDatabaseUsage: value => { databaseUsage = value; },
     setPushFailure: value => { pushFailure = value; } };
 }
@@ -145,6 +125,9 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   const legacy = await call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     if (location.pathname !== ${JSON.stringify(cloudScopes[0])}) return;
     const at = Date.now();
+    const session = ${JSON.stringify(fixture.session)};
+    localStorage.setItem("xingce:cloud-session:" + location.pathname + ":" + location.origin,
+      JSON.stringify({ ...session, expires_at: Math.floor(at / 1000) + session.expires_in }));
     localStorage.setItem(${JSON.stringify(prefKey(0))}, JSON.stringify({ calc: { amount: "15" } }));
     const question = { key: "legacy", topic: "toFraction", prompt: "50%", instruction: "换算", explanation: "一半",
       options: ["1/2", "1/3"], answer: "1/2" };
@@ -158,20 +141,19 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   })()` });
   await navigate(0);
   await call("Page.removeScriptToEvaluateOnNewDocument", { identifier: legacy.identifier });
+  await js(`import("./sync-state.js").then(({ bindSyncAccount }) => bindSyncAccount({
+    ...${JSON.stringify(fixture.session.user)}, project: location.origin
+  }))`);
   assert.deepEqual(await ids(), ["first"]);
   assert.deepEqual(await games(), ["grid"]);
   assert.equal(await js(`JSON.parse(localStorage.getItem(${JSON.stringify(prefKey(0))})).calc.amount`), "15");
   await navigate(1);
   await seed("second");
+  assert.equal(await contents(`${form("password")} label:first-child span`), "账号");
+  assert.equal(await contents(`${form("password")} button`), "登录");
+  assert.equal(await js('document.querySelectorAll("[data-sync-form]").length'), 1);
   await navigate(0);
-  await click("[data-sync-email] summary");
-  await enter("email", "email", fixture.email);
-  await click('button[name="send"]');
-  await status("已申请登录邮件");
-  assert.ok(fixture.logins.has(cloudScopes[0]));
-  await navigate(0, `?code=${encodeURIComponent(cloudScopes[0])}`);
   await status("已同步");
-  assert.equal(await js("location.search"), "");
   const space = snippet => until(async () => (await contents("#cloud-space-details"))?.includes(snippet), snippet);
   await space("约剩 447.7 MB");
   assert.ok(fixture.records.has("attempt:first"));
@@ -204,7 +186,7 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await status("无法连接登录服务");
   await js("window.fetch = window.restoreFixtureFetch; delete window.restoreFixtureFetch");
   await loginPassword("wrong-password");
-  await status("邮箱或密码不正确");
+  await status("账号或密码不正确");
   assert.deepEqual(await ids(), ["second"]);
   await loginPassword(password);
   await status("已同步");
@@ -263,10 +245,7 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   assert.equal(await js('Boolean(document.querySelector("#cloud-space-details"))'), false);
   assert.deepEqual(await ids(), ["offline", "second"]);
   assert.deepEqual(await games(), ["grid"]);
-  await click("[data-sync-email] summary");
-  await enter("email", "email", fixture.email);
-  await enter("email", "code", "123456");
-  await click('button[name="verify"]');
+  await loginPassword(password);
   await status("已同步");
   await click(".sync-details summary");
   await enter("set-password", "password", nextPassword);
@@ -283,7 +262,7 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   await space("暂时无法读取数据库用量");
   assert.deepEqual(await ids(), ["offline", "second"]);
   assert.deepEqual(await games(), ["grid"]);
-  console.log("通过 · 邮件回跳和验证码备用入口、同一账号设置和修改密码、错误密码反馈、两端历史和偏好合并、去重及断网自动补传");
+  console.log("通过 · 已有会话继续同步、设置和修改密码、账号密码登录、两端记录和设置合并、去重及断网自动补传");
   console.log("通过 · 云端容量计算、立即刷新、离线显示上次测量、退出隐藏和读取失败时照常同步");
   await network(true);
   await js('location.hash = "#mixed"');

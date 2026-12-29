@@ -1589,6 +1589,13 @@ try {
   assert.ok(Math.abs(modules.x - hero.x) < 1 && Math.abs(modules.width - hero.width) < 1);
   assert.ok(modules.x + modules.width < overview.x);
   await exist(".home-overview .activity");
+  const chartColors = () => js(`(() => {
+    const [icon, ...rest] = document.querySelectorAll("#view .metric-icon, #view .panel-symbol");
+    const color = getComputedStyle(icon).color;
+    return [rest.every(item => getComputedStyle(item).color === color),
+      [...document.querySelectorAll("#view .activity-track > span")].every(bar => getComputedStyle(bar).backgroundColor === color)];
+  })()`);
+  assert.deepEqual(await chartColors(), [true, true], "首页统计图标和答题量使用同一种蓝色");
   if (process.env.XINGCE_LIGHT_SCREENSHOT) {
     await wait(200);
     const snap = await call("Page.captureScreenshot", { format: "png" });
@@ -1630,6 +1637,11 @@ try {
   await alignedRows(".settings-grid > .settings-panel:not(.cloud-panel)", 2);
   await page("stats");
   await alignedRows(".stats-grid > .stats-panel:not(.plan-stats)", 1);
+  await exist(".stats-panel .activity-track");
+  for (const scheme of ["dark", "light"]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    assert.deepEqual(await chartColors(), [true, true], `${scheme} 统计图标和答题量使用同一种蓝色`);
+  }
   assert.ok(Math.abs((await box(".plan-stats")).width - (await box(".stats-grid")).width) < 1);
   await page("fill");
   await alignedRows(".practice-config-split > .config-panel", 1);

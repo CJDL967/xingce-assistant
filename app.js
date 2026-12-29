@@ -656,21 +656,12 @@ function cloudSettings() {
         <button class="secondary" type="submit"${disabled}>保存密码</button>
       </form>
       <p id="password-status" role="status">${escape(passwordMessage)}</p>
-    </details>` : `<p>用同一邮箱登录各台设备，同步练习记录和未完成的进度。</p>
+    </details>` : `<p>用同一账号登录各台设备，同步练习记录和未完成的进度。</p>
     <form class="sync-login sync-password" data-sync-form="password">
-      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
+      <label class="field"><span>账号</span><input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
       <label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label>
-      <button class="primary" type="submit"${disabled}>登录并合并</button>
-    </form>
-    <details class="sync-details" data-sync-email${new URLSearchParams(location.search).has("code") ? " open" : ""}>
-      <summary>使用邮件链接登录</summary>
-      <form class="sync-login" data-sync-form="email">
-        <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
-        <button class="secondary" type="submit" name="send" formnovalidate${disabled}>发送登录邮件</button>
-        <label class="field"><span>验证码或登录链接</span><input name="code" type="text" autocomplete="one-time-code" maxlength="2048" required></label>
-        <button class="secondary" type="submit" name="verify"${disabled}>登录并合并</button>
-      </form>
-    </details>`}
+      <button class="primary" type="submit"${disabled}>登录</button>
+    </form>`}
     <p id="sync-status" role="status">${escape(syncStatusCopy(state))}</p>
   </section>`;
 }
@@ -1446,12 +1437,7 @@ view.addEventListener("submit", async event => {
   if (form.dataset.syncForm === "password") {
     const { email, password } = form.elements;
     await cloudSync.signInWithPassword(email.value.trim(), password.value);
-    return;
   }
-  const { email, code } = form.elements;
-  if (!email.reportValidity()) return;
-  if (event.submitter?.name === "send") cloudSync.sendCode(email.value.trim());
-  else if (code.reportValidity()) cloudSync.verifyCode(email.value.trim(), code.value.trim());
 });
 
 document.querySelector(".skip").addEventListener("click", event => {
@@ -1780,4 +1766,3 @@ render();
 refreshMistakeRemovals().then(() => refreshAttempts());
 enableOffline();
 cloudSync.syncNow();
-cloudSync.handleRedirect();

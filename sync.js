@@ -23,9 +23,8 @@ function authSession(value) {
 
 export function createCloudSync(project, onStatus, onMerge, onDrafts) {
   const origin = new URL(project.url).origin;
-  const redirect = new URL("./", import.meta.url);
-  const storageKey = `xingce:cloud-session:${redirect.pathname}:${origin}`;
-  const loginKey = `${storageKey}:pending-login`;
+  const scope = new URL("./", import.meta.url).pathname;
+  const storageKey = `xingce:cloud-session:${scope}:${origin}`;
   let session = readSession();
   let timer;
   let running = false;
@@ -102,26 +101,16 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     }
   }
 
-  function authMessage(error, method) {
+  function authMessage(error) {
     if (!navigator.onLine) return "当前离线，联网后可以登录。";
     if (error.code === "network_timeout") return "连接登录服务超时，请检查网络后重试。";
     if (error.code === "network_unavailable") return "无法连接登录服务，请检查网络后重试。";
     if (error.status >= 500) return "登录服务暂时不可用，请稍后重试。";
-    if (error.code === "otp_expired") return "验证码错误或已过期，请核对后重试。";
-    if (method === "password" && ["invalid_credentials", "invalid_grant"].includes(error.code)) {
-      return "邮箱或密码不正确。也可以使用邮件链接登录。";
-    }
-    if (error.code === "email_not_confirmed") return "请先通过邮件链接验证邮箱。";
-    if (error.code === "signup_disabled" || error.code === "otp_disabled") return "同步只对已开通的账号开放。";
+    if (["invalid_credentials", "invalid_grant"].includes(error.code)) return "账号或密码不正确。";
+    if (error.code === "email_not_confirmed") return "账号尚未验证，请先完成邮箱验证。";
+    if (error.code === "signup_disabled") return "同步只对已开通的账号开放。";
     if (error.status === 429) return "请求太频繁，请稍后再试。";
-    if (error.code === "email_address_not_authorized") return "项目邮件服务暂不支持这个邮箱。";
-    if (method === "password") return "密码登录暂未完成，可重试或使用邮件链接登录。";
-    return "邮件登录暂未完成，请核对邮箱和登录链接或验证码。";
-  }
-
-  function pendingLogin() {
-    try { return JSON.parse(localStorage.getItem(loginKey)); }
-    catch { return null; }
+    return "登录暂未完成，请核对账号和密码后重试。";
   }
 
   async function adoptSession(value, email) {
@@ -129,26 +118,27 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     if (!isSession(value) || value.user.email.toLowerCase() !== email.toLowerCase()) throw new Error("Invalid session");
     const account = { id: value.user.id, email: value.user.email, project: origin };
     if (!await bindSyncAccount(account)) {
-      report("此浏览器已绑定另一个同步账户，请用原邮箱登录。");
+      report("此浏览器已绑定另一个同步账号，请用原账号登录。");
       return;
     }
     remember(value);
-    localStorage.removeItem(loginKey);
     generation++;
     report("已登录，正在准备合并学习记录…");
     schedule();
   }
 
-  async function authenticate(task, method = "email") {
+  async function signInWithPassword(email, password) {
     if (authBusy || session) return;
     if (!navigator.onLine) {
       report("当前离线，联网后可以登录。");
       return;
     }
     authBusy = true;
-    report("正在处理…");
-    try { await task(); }
-    catch (error) { report(authMessage(error, method)); }
+    report("正在登录…");
+    try {
+      if (!await checkBoundEmail(email)) return;
+      await adoptSession(await request("/auth/v1/token?grant_type=password", { email, password }), email);
+    } catch (error) { report(authMessage(error)); }
     finally {
       authBusy = false;
       report();
@@ -158,15 +148,8 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
   async function checkBoundEmail(email) {
     const bound = await syncState("account");
     if (!bound || bound.project === origin && bound.email.toLowerCase() === email.toLowerCase()) return true;
-    report("此浏览器已绑定另一个同步账户，请用原邮箱登录。");
+    report("此浏览器已绑定另一个同步账号，请用原账号登录。");
     return false;
-  }
-
-  function signInWithPassword(email, password) {
-    return authenticate(async () => {
-      if (!await checkBoundEmail(email)) return;
-      await adoptSession(await request("/auth/v1/token?grant_type=password", { email, password }), email);
-    }, "password");
   }
 
   async function setPassword(password, currentPassword) {
@@ -186,7 +169,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
         }, token, "PUT");
         if (!active(expected)) return false;
         if (user?.id !== userId) throw new Error("Invalid user");
-        passwordMessage = "密码已保存。其他设备可用这个邮箱和密码登录。";
+        passwordMessage = "密码已保存。其他设备可用这个账号和密码登录。";
         return true;
       };
       return navigator.locks ? await navigator.locks.request(storageKey, update) : await update();
@@ -197,7 +180,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
           same_password: "新密码需要与原密码不同。",
           current_password_required: "请填写当前密码。",
           current_password_mismatch: "当前密码不正确。",
-          reauthentication_needed: "请退出后用邮件链接重新登录，再设置密码。",
+          reauthentication_needed: "请重新登录后再设置密码。",
         };
         passwordMessage = "密码暂未保存，请检查网络或重新登录后重试。";
         if (Object.hasOwn(messages, error.code)) passwordMessage = messages[error.code];
@@ -208,61 +191,6 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
       authBusy = false;
       report();
     }
-  }
-
-  function sendCode(email) {
-    return authenticate(async () => {
-      if (!await checkBoundEmail(email)) return;
-      const verifier = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-      const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-      localStorage.setItem(loginKey, JSON.stringify({ verifier, email }));
-      await request(`/auth/v1/otp?redirect_to=${encodeURIComponent(redirect.href)}`, {
-        email, create_user: false, code_challenge: challenge, code_challenge_method: "s256",
-      });
-      report("已申请登录邮件。可打开邮件链接，或把链接粘贴到这里。");
-    });
-  }
-
-  async function exchangeCallback(url, expectedEmail) {
-    if (url.origin !== redirect.origin || url.pathname !== redirect.pathname || !url.searchParams.has("code")) return false;
-    const pending = pendingLogin();
-    if (!pending || expectedEmail && pending.email.toLowerCase() !== expectedEmail.toLowerCase()) {
-      report("请复制此页地址，回到发起登录的应用窗口粘贴。");
-      return true;
-    }
-    const value = await request("/auth/v1/token?grant_type=pkce", {
-      auth_code: url.searchParams.get("code"), code_verifier: pending.verifier,
-    });
-    await adoptSession(value, pending.email);
-    return true;
-  }
-
-  function handleRedirect() {
-    const current = new URL(location.href);
-    if (!current.searchParams.has("code")) return;
-    return authenticate(async () => {
-      if (await exchangeCallback(current) && session) history.replaceState(history.state, "", `${redirect.pathname}#settings`);
-    });
-  }
-
-  function verifyCode(email, input) {
-    return authenticate(async () => {
-      if (/^\d{6,10}$/.test(input)) {
-        await adoptSession(await request("/auth/v1/verify", { email, token: input, type: "email" }), email);
-        return;
-      }
-      const url = new URL(input);
-      if (await exchangeCallback(url, email)) return;
-      const pending = pendingLogin();
-      if (pending?.email.toLowerCase() === email.toLowerCase() && url.origin === origin &&
-          !url.username && !url.password && url.pathname === "/auth/v1/verify" &&
-          url.searchParams.get("redirect_to") === redirect.href && url.searchParams.has("token")) {
-        location.assign(url.href);
-        return;
-      }
-      report("请输入验证码，或粘贴本次收到的行测助手登录链接。");
-    });
   }
 
   async function signOut() {
@@ -305,7 +233,7 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
         if (active(expected)) {
           remember(null);
           passwordMessage = "";
-          report("登录已过期，请用原邮箱重新登录。");
+          report("登录已过期，请用原账号重新登录。");
         }
         return null;
       }
@@ -618,5 +546,5 @@ export function createCloudSync(project, onStatus, onMerge, onDrafts) {
     schedule();
   }
 
-  return { status, sendCode, verifyCode, signInWithPassword, setPassword, handleRedirect, signOut, syncNow };
+  return { status, signInWithPassword, setPassword, signOut, syncNow };
 }
