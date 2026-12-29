@@ -1,5 +1,5 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v104";
+const version = "v105";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];

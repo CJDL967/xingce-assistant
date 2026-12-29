@@ -399,7 +399,7 @@ main {
 .quick-copy small, .drawer-option small { color: var(--muted); font-size: var(--text-caption); line-height: 1.4; }
 .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
 .metric { padding: 15px 18px; min-width: 0; }
-.metric + .metric { border-left: 1px solid var(--border); }
+.metric + .metric { border-inline-start: 1px solid var(--border); }
 .metric dt { display: flex; align-items: center; gap: 7px; font-size: var(--text-caption); color: var(--muted); }
 .metric-icon {
   display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 auto; border-radius: 9px;
@@ -411,10 +411,7 @@ main {
 .home-overview { grid-area: overview; padding: clamp(11px, 2vw, 20px); min-width: 0; }
 .home-overview .section-heading { min-height: 0; margin-bottom: 6px; }
 .home-overview .section-heading h2 { font-size: var(--text-section); }
-.home-overview .metric-grid { gap: 4px; }
-.home-overview .metric-grid .metric {
-  background: var(--muted-surface); border: 1px solid var(--inset-line); border-radius: 12px;
-}
+.home-overview .metric-grid { background: var(--muted-surface); border-radius: 16px; box-shadow: none; }
 .overview-recent { margin-top: 14px; }
 .overview-recent h3 { font-size: var(--text-label); }
 .overview-recent .activity { margin-top: 6px; gap: 3px; }
@@ -696,6 +693,7 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
   .overview-recent .activity li { grid-template-rows: auto minmax(68px, 1fr) auto; }
   .home-overview .metric-grid { grid-template-columns: minmax(0, 1fr); }
   .home-overview .metric { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; padding: 8px 10px; }
+  .home-overview .metric + .metric { border-inline-start: 0; border-block-start: 1px solid var(--border); }
   .home-overview .metric dd { margin-top: 0; font-size: clamp(1.25rem, 2vw, 1.62rem); }
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .training-toolbar .tool-button:hover { background: var(--muted-surface); }
@@ -768,6 +766,8 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
   .topic-copy strong { font-size: var(--text-body); }
   .topic-arrow { display: none; }
   .metric { padding: 12px 8px; }
+  .home-overview .metric { display: flex; flex-direction: column; gap: 4px; }
+  .home-overview .metric dd { margin-top: auto; }
   .metric dt { gap: 3px; font-size: var(--text-caption); }
   .metric-icon { width: 22px; height: 22px; border-radius: 7px; }
   .metric dt .icon { width: 14px; height: 14px; }

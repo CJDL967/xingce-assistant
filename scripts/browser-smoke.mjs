@@ -1603,10 +1603,20 @@ try {
   }
   for (const size of [desktop, tabletPortrait, smallPhone]) {
     await call("Emulation.setDeviceMetricsOverride", size);
+    const narrow = size === smallPhone;
+    const metricDividers = await js(`[...document.querySelectorAll(".home-overview .metric")].map(el => {
+      const style = getComputedStyle(el);
+      return [style.borderBlockStartWidth, style.borderInlineStartWidth, style.borderRadius];
+    })`);
+    assert.deepEqual(metricDividers, [["0px", "0px", "0px"],
+      ...Array(2).fill(narrow ? ["0px", "1px", "0px"] : ["1px", "0px", "0px"])]);
     if (size === smallPhone) {
       const overview = await box(".home-overview");
       const last = await box(".home-modules > :last-child");
       assert.ok(overview.y > last.y + last.height, "手机首页纵向排列");
+      const bottomEdges = await js(`[...document.querySelectorAll(".home-overview .metric dd")]
+        .map(value => value.getBoundingClientRect().bottom)`);
+      assert.ok(Math.max(...bottomEdges) - Math.min(...bottomEdges) < 1, "窄屏指标数值对齐");
     } else {
       await homeColumnsAligned();
     }
