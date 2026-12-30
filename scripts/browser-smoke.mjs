@@ -502,18 +502,33 @@ try {
     }
     await call("Input.dispatchTouchEvent", { type, touchPoints });
   };
+  const navColors = hash => js(`(() => {
+    const link = document.querySelector('.nav a[href="#' + ${JSON.stringify(hash)} + '"]');
+    return [link, link.querySelector(".icon")].map(el => getComputedStyle(el).color);
+  })()`);
+  const selectedNavColors = await navColors("home");
+  const idleNavColors = await navColors("stats");
   await touchNav("touchStart", "home");
   const fingerLightX = () => js('parseFloat(document.querySelector(".nav-optics").style.getPropertyValue("--light-x"))');
   await exist(".nav-optics[data-lit]");
   const lightStart = await fingerLightX();
   await touchNav("touchMove", "stats");
   await exist(".nav[data-dragging]");
+  await exist('.nav a[href="#stats"][data-drag-target]');
+  assert.deepEqual(await navColors("stats"), selectedNavColors, "拖过学习统计时图标和标签立刻变蓝");
+  assert.deepEqual(await navColors("home"), idleNavColors, "原页的图标和标签在拖动时恢复中性色");
+  await exist('.nav a[href="#home"][aria-current="page"]');
   await until(async () => await fingerLightX() > lightStart + 80, "高光随手指移动");
   assert.equal(await js("location.hash"), "#home");
   assert.ok(Math.abs((await box(".nav-selection")).x - (await box('.nav [href="#stats"]')).x) < 1);
   await touchNav("touchMove", "settings");
+  await exist('.nav a[href="#settings"][data-drag-target]');
+  assert.deepEqual(await navColors("settings"), selectedNavColors);
+  assert.deepEqual(await navColors("stats"), idleNavColors);
   await touchNav("touchEnd");
   await exist('.nav [href="#settings"][aria-current="page"]');
+  assert.equal(await js('Boolean(document.querySelector(".nav [data-drag-target]"))'), false);
+  assert.deepEqual(await navColors("settings"), selectedNavColors);
   assert.equal(await js(`(() => {
     const [pill] = document.querySelector(".nav-selection").getAnimations();
     const [page] = document.querySelector("#view").getAnimations();
@@ -523,9 +538,12 @@ try {
   await until(navAligned, "从训练拖到设置");
   await touchNav("touchStart", "settings");
   await touchNav("touchMove", "home");
+  await exist('.nav a[href="#home"][data-drag-target]');
   await touchNav("touchCancel");
   assert.equal(await js('Boolean(document.querySelector(".nav-optics[data-lit]"))'), false, "取消手势后不残留高光");
   await until(navAligned, "取消拖动后复位");
+  assert.deepEqual(await navColors("settings"), selectedNavColors);
+  assert.deepEqual(await navColors("home"), idleNavColors);
   assert.equal(await js("location.hash"), "#settings");
   await touchNav("touchStart", "settings");
   await touchNav("touchMove", "home");

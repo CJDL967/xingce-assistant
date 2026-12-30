@@ -659,9 +659,19 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await exist(sheet);
     await textMatch(`${sheet} figcaption`, expected, "旋转动画解释叠合结果");
     assert.ok(await js(`innerHeight - document.querySelector('${sheet}').getBoundingClientRect().bottom <= 12`));
+    assert.equal(await js('document.activeElement.matches(".rotation-sheet h2")'), true);
+    const replayButton = await box(`${sheet} ${mind("rotation-replay")}`);
+    const closeButton = await box(`${sheet} ${mind("close")}`);
+    assert.deepEqual([replayButton.width, replayButton.height, replayButton.y],
+      [closeButton.width, closeButton.height, closeButton.y]);
     await click(`${sheet} ${mind("rotation-replay")}`);
     await exist(`${sheet} .replay-motion`);
+    const animations = await js(`[...document.querySelectorAll(".replay-motion")].flatMap(node =>
+      node.getAnimations().map(animation => animation.effect.getTiming().duration))`);
+    assert.ok(animations.every(duration => duration >= 1300), "旋转及镜像动画留出观察时间");
+    if (expected.source.includes("按题目顺序旋转")) assert.ok(animations.length > 0);
     await click(`${sheet} ${mind("close")}`);
+    await until(() => js('document.activeElement.matches(\'[data-mind="rotation-review"]\')'), "关闭解析后焦点回到查看解析");
   }
 
   function rotationKey(shape) {

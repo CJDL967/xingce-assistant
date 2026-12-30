@@ -202,16 +202,16 @@ h1:focus, main:focus { outline: none; }
 .nav[data-selection] .nav-selection { display: block; }
 .nav a { display: flex; align-items: center; gap: 13px; min-height: 48px; padding: 8px 12px; border-radius: 17px; color: var(--ink); font-size: var(--text-label); font-weight: 620; }
 .nav a[aria-current="page"] {
-  color: var(--selection-blue); background: linear-gradient(155deg, var(--glass-glint), transparent 55%), var(--glass-selection-fill);
+  background: linear-gradient(155deg, var(--glass-glint), transparent 55%), var(--glass-selection-fill);
   box-shadow: inset 0 1px 1px var(--glass-glint), inset 0 -1px var(--glass-rim), 0 2px 5px var(--glass-rim);
-  font-weight: 750;
 }
-.nav a[aria-current="page"] .icon { color: var(--selection-icon-blue); }
+.nav:not([data-dragging]) a[aria-current="page"], .nav a[data-drag-target] { color: var(--selection-blue); font-weight: 750; }
+.nav:not([data-dragging]) a[aria-current="page"] .icon, .nav a[data-drag-target] .icon { color: var(--selection-icon-blue); }
 :is(.nav a, .segmented button):focus-visible { outline-color: var(--ink); }
-.nav a:not([aria-current]):active, .glass .tool-button:active {
+.nav:not([data-dragging]) a:not([aria-current]):active, .glass .tool-button:active {
   box-shadow: inset 0 2px 6px var(--glass-rim), inset 0 -1px var(--glass-glint);
 }
-.nav a:not([aria-current]):active { background: var(--muted-surface); }
+.nav:not([data-dragging]) a:not([aria-current]):active { background: var(--muted-surface); }
 .glass .tool-button:active { background: var(--muted-surface); }
 .nav a .icon { width: 20px; height: 20px; }
 .sidebar-foot { display: flex; gap: 9px; align-items: center; margin-top: auto; padding: 22px 8px 3px; color: var(--muted); font-size: var(--text-caption); }
@@ -657,7 +657,7 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
 @media (hover: hover) {
   .topic:hover { transform: translateY(-2px); background: var(--muted-surface); border-color: var(--strong-border); box-shadow: var(--glass-shadow); }
   .quick-card:hover, .drawer-option:hover { background: var(--active); border-color: var(--strong-border); }
-  .nav a:not([aria-current]):hover { background: var(--muted-surface); color: var(--ink); }
+  .nav:not([data-dragging]) a:not([aria-current]):hover { background: var(--muted-surface); color: var(--ink); }
   .tool-button:hover, .answer:not(:disabled):hover { background: var(--active); color: var(--accent); }
   .primary:not(:disabled):hover, .secondary:not(:disabled):hover { filter: brightness(.95); }
   .quiet:hover, .back-link:hover, .mind-links a:hover { background: var(--muted-surface); }
@@ -714,6 +714,7 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
     position: fixed; z-index: 3; bottom: var(--toolbar-bottom); left: 50%; transform: translateX(-50%);
     width: min(420px, calc(100% - 24px)); margin: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 32px;
     touch-action: pan-y pinch-zoom;
+    -webkit-user-select: none; user-select: none;
   }
   .nav-selection, .nav a { border-radius: 26px; }
   .nav-optics {
@@ -2208,6 +2209,12 @@ main:has(.mind-active) {
 }
 .rotation-history summary { cursor: pointer; color: var(--accent); }
 .rotation-sheet .dialog-inner { display: grid; gap: 6px; }
+.rotation-sheet .dialog-heading h2:focus { outline: none; }
+.rotation-sheet .dialog-inner > .action-row > button { inline-size: 5.5em; margin: 0; }
+:is(.rotation-sheet button, .rotation-training [data-mind="rotation-review"]):focus-visible {
+  outline: 2px solid var(--strong-border); outline-offset: 2px;
+}
+.rotation-sheet .action-row > .primary:focus-visible { outline-color: var(--ink); }
 .rotation-sheet .divided-pattern { width: clamp(84px, 20dvh, 132px); }
 .replay-stage { margin: 6px 0; }
 .replay-stage figcaption { margin-top: 5px; text-align: center; color: var(--muted); font-size: var(--text-label); }
@@ -2220,16 +2227,6 @@ main:has(.mind-active) {
 .replay-legend { color: var(--muted); font-size: var(--text-caption); }
 .replay-motion { transform: rotate(var(--replay-angle)); }
 .replay-motion.mirror-motion { transform: rotate(var(--replay-angle)) scaleX(-1); }
-@media (prefers-reduced-motion: no-preference) {
-  .replay-motion:not([data-replay-turns]) { animation: rotation-replay-turn 800ms ease-in-out both; }
-  .replay-motion.mirror-motion { animation-name: rotation-replay-flip; }
-  @keyframes rotation-replay-turn { from { transform: rotate(0deg); } to { transform: rotate(var(--replay-angle)); } }
-  @keyframes rotation-replay-flip {
-    0% { transform: rotate(0) scaleX(1); }
-    42% { transform: rotate(0) scaleX(-1); }
-    100% { transform: rotate(var(--replay-angle)) scaleX(-1); }
-  }
-}
 @media (max-width: 699px) {
   .rotation-sheet.dialog {
     position: fixed;

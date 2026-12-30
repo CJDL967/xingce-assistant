@@ -764,12 +764,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     const { comparisons, board, note, cube } = s.replay;
     const captions = ["左上", "右上", "左下", "右下"];
     const stages = comparisons?.map(({ source, target, result, angle, mirror, differences, quadrant, turns }) => {
-      const places = turns?.reduce((sum, step) => [...sum, sum.at(-1) + step], [0]);
-      const path = places ? `data-replay-turns="${places.join(",")}"` : "";
       const label = turns ? "按题目顺序旋转" : `${mirror ? "镜像翻转后，" : ""}${angle ? `顺时针旋转 ${angle}°` : "保持原角度"}`;
       return `<figure class="replay-stage">
         <div class="replay-comparison">
-          <div class="replay-motion${mirror ? " mirror-motion" : ""}" style="--replay-angle:${angle}deg" ${path}>${pattern(source)}</div>
+          <div class="replay-motion${mirror ? " mirror-motion" : ""}" style="--replay-angle:${angle}deg" data-replay-turns="${(turns ?? [angle]).join(",")}">${pattern(source)}</div>
           <span class="replay-arrow" aria-hidden="true">→</span>
           <div>${pattern(target, false, result)}</div>
         </div>
@@ -780,15 +778,42 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       ${stages}${comparisons?.some(item => item.differences.length) ? '<p class="replay-legend">实线框表示目标独有，虚线框表示旋转后的图形独有。</p>' : ""}${cube ? cubeView(cube) : ""}${note ? `<p>${note}</p>` : ""}</div>`,
       (comparisons ? btn("rotation-replay", "重播") : "") + btn("close", "关闭", "primary"));
     modal.classList.add("rotation-sheet");
+    const title = modal.querySelector(".dialog-heading h2");
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
     playRotationSteps();
   }
 
   function playRotationSteps() {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     for (const node of modal.querySelectorAll("[data-replay-turns]")) {
-      const turns = node.dataset.replayTurns.split(",");
-      node.animate(turns.map(angle => ({ transform: `rotate(${angle}deg)` })),
-        { duration: (turns.length - 1) * 450, easing: "ease-in-out", fill: "both" });
+      node.getAnimations().forEach(animation => animation.cancel());
+      if (reduced) continue;
+      const turns = node.dataset.replayTurns.split(",").map(Number).filter(Boolean);
+      const mirrored = node.classList.contains("mirror-motion");
+      if (!mirrored && !turns.length) continue;
+      let angle = 0;
+      let flip = 1;
+      let elapsed = 0;
+      const frames = [];
+      function addFrame(after) {
+        elapsed += after;
+        frames.push({ at: elapsed, transform: `rotate(${angle}deg) scaleX(${flip})` });
+      }
+      addFrame(0);
+      addFrame(350);
+      if (mirrored) {
+        flip = -1;
+        addFrame(750);
+        addFrame(250);
+      }
+      for (const turn of turns) {
+        angle += turn;
+        addFrame(Math.max(700, Math.abs(turn) * 5));
+        addFrame(300);
+      }
+      node.animate(frames.map(({ at, transform }) => ({ offset: at / elapsed, transform, easing: "ease-in-out" })),
+        { duration: elapsed, fill: "both" });
     }
   }
 
@@ -1523,7 +1548,6 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         break;
       case "rotation-review": showRotationReplay(s); break;
       case "rotation-replay":
-        modal?.querySelectorAll(".replay-stage").forEach(stage => stage.replaceWith(stage.cloneNode(true)));
         playRotationSteps();
         break;
       case "rotation-piece":

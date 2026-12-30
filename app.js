@@ -844,6 +844,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
     selectionTransition?.cancel();
     navigation.removeAttribute("data-selection");
     delete navigation.dataset.dragging;
+    navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
     navigation.style.removeProperty("--nav-drag-x");
     navSelectionBox = "";
     return;
@@ -860,6 +861,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
   const previous = slide && navSelectionBox && !reduceMotion.matches ? navSelection.getBoundingClientRect() : null;
   selectionTransition?.cancel();
   delete navigation.dataset.dragging;
+  navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
   navigation.style.removeProperty("--nav-drag-x");
   navigation.dataset.selection = "";
   for (const [index, property] of ["x", "y", "width", "height"].entries()) {
@@ -921,6 +923,10 @@ navigation.addEventListener("pointerdown", event => {
   }
 });
 
+function navTargetAt(x) {
+  return navigationLinks.find(link => x <= link.getBoundingClientRect().right) ?? navigationLinks.at(-1);
+}
+
 navigation.addEventListener("pointermove", event => {
   if (event.pointerId === navLight?.pointer) moveNavLight(event);
   if (event.pointerId !== navGesture?.pointer) return;
@@ -946,6 +952,12 @@ navigation.addEventListener("pointermove", event => {
   const left = Math.max(first.left, Math.min(last.right - pill.width, event.clientX - pill.width / 2));
   const origin = navigation.getBoundingClientRect().left + navigation.clientLeft;
   navigation.style.setProperty("--nav-drag-x", `${left - origin}px`);
+  const target = navTargetAt(event.clientX);
+  if (navGesture.target !== target) {
+    navGesture.target?.removeAttribute("data-drag-target");
+    target.setAttribute("data-drag-target", "");
+    navGesture.target = target;
+  }
 });
 
 function endNavGesture(event, commit = false) {
@@ -953,10 +965,7 @@ function endNavGesture(event, commit = false) {
   const { dragging } = navGesture;
   navGesture = undefined;
   if (!dragging) return;
-  let target;
-  if (commit && mobileNavigation.matches) {
-    target = navigationLinks.find(link => event.clientX <= link.getBoundingClientRect().right) ?? navigationLinks.at(-1);
-  }
+  const target = commit && mobileNavigation.matches ? navTargetAt(event.clientX) : undefined;
   if (target && target.hash !== (location.hash || "#home")) {
     location.hash = target.hash;
     return;
