@@ -35,6 +35,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await click('.practice-more summary');
   await click('[data-reason-pen]');
   await click(reason("start"));
+  await exist(".reasoning-training .workspace-glisse-surface");
   await textMatch(".training-title strong", /多级数列/, "单选多级数列");
   await exist(".reason-ink canvas");
   assert.equal(await js(`document.querySelector('${reason("confirm")}').disabled`), true);
@@ -657,6 +658,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     await click(mind("rotation-review"));
     const sheet = "dialog.rotation-sheet[open]";
     await exist(sheet);
+    await exist(`${sheet} .dialog-glisse-surface`);
     await textMatch(`${sheet} figcaption`, expected, "旋转动画解释叠合结果");
     assert.ok(await js(`innerHeight - document.querySelector('${sheet}').getBoundingClientRect().bottom <= 12`));
     assert.equal(await js('document.activeElement.matches(".rotation-sheet h2")'), true);
@@ -687,6 +689,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     [...pattern.querySelectorAll("i")].map(cell => Number(cell.classList.contains("filled"))).join(""))`);
 
   await launch("rotate", "level3");
+  await exist(".rotation-training .workspace-glisse-surface");
   await textMatch(".rotation-task", /旋转后也无法/, "大图分解说明旋转匹配规则");
   for (let turn = 0; turn < 5; turn++) {
     const [large] = await readPatterns(".divided-pattern");

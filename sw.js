@@ -1,5 +1,5 @@
 const namespace = `xingce-assistant:${self.registration.scope}`;
-const version = "v115";
+const version = "v120";
 const cacheName = `${namespace}:${version}`;
 const shell = new URL("./index.html", self.registration.scope).href;
 const symbols = ["grid", "book", "chart", "settings", "arrow", "left", "check", "target", "clock", "calendar", "spark", "focus"];
@@ -8,7 +8,7 @@ const paths = [
   "./reasoning.js", "./reasoning-ui.js", "./mind-model.js", "./mind-levels.js", "./rotation-levels.js", "./mind-settings.js", "./mind-session.js", "./mind.js", "./activities.js", "./local-writes.js",
   "./sync.js", "./mistake-removals.js", "./sync-config.js", "./sync-state.js", "./sync-preferences.js", "./history-store.js", "./attempt-record.js", "./draft-sync.js",
   "./training-plan.js", "./training-plan-ui.js",
-  "./manifest.webmanifest", ...symbols.map(name => `./assets/${name}.png`),
+  "./assets/glisse-runtime.js", "./manifest.webmanifest", ...symbols.map(name => `./assets/${name}.png`),
 ];
 // Change the query version whenever an installation icon changes.
 const iconPaths = ["./assets/icon-32.png?v=63", "./assets/icon-192.png?v=63", "./assets/icon-512.png?v=63",

@@ -402,6 +402,8 @@ try {
   }
   const mobileNav = await box(".nav");
   assert.ok(smallPhone.height - mobileNav.y - mobileNav.height >= 11.9, "底栏留出屏幕边缘间距");
+  const glisseLens = ".nav-selection > .nav-glisse-lens";
+  await exist(`${glisseLens}[data-rim]`);
   for (const name of ["prefers-reduced-transparency", "prefers-contrast"]) {
     await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" },
       { name, value: name === "prefers-contrast" ? "more" : "reduce" }] });
@@ -412,6 +414,7 @@ try {
       name === "prefers-contrast" ? "1px" : "0px");
     assert.equal(await lensAlpha("#analysis-drawer .drawer-option"), 1, name);
     assert.equal(await js('getComputedStyle(document.querySelector(".nav-optics")).display'), "none", name);
+    await until(() => js(`!${q(glisseLens)}`), `${name} 使用实色底栏`);
     await js('document.querySelector(".nav").dataset.dragging = ""');
     assert.equal(await lensAlpha(), 1, name);
     await js('delete document.querySelector(".nav").dataset.dragging');
@@ -552,6 +555,7 @@ try {
   }
   await until(navAligned, "连点结束后底栏对齐最后一个标签");
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await exist(`${glisseLens}[data-rim]`);
   const touchNav = async (type, hash, offsetY = 0) => {
     const touchPoints = [];
     if (hash) {
@@ -580,6 +584,8 @@ try {
   await touchNav("touchMove", "stats");
   await exist(".nav[data-dragging]");
   await checkClearNavLens();
+  await exist("#content[data-glisse-backdrop]");
+  assert.equal(await js(`getComputedStyle(${q(glisseLens)}).opacity`), "1");
   await exist('.nav a[href="#stats"][data-drag-target]');
   assert.deepEqual(await navColors("stats"), selectedNavColors, "拖过学习统计时图标和标签立刻变蓝");
   assert.deepEqual(await navColors("home"), idleNavColors, "原页的图标和标签在拖动时恢复中性色");
@@ -600,6 +606,7 @@ try {
     const [page] = document.querySelector("#view").getAnimations();
     return !!pill && !!page && pill.startTime === page.startTime;
   })()`), true, "手指松开后，页面与滑块在同一帧开始");
+  assert.equal(await js('document.querySelector("#content").hasAttribute("data-glisse-backdrop")'), false);
   await until(() => js('!document.querySelector(".nav-optics[data-lit]")'), "松手后高光淡出");
   await until(navAligned, "从训练拖到设置");
   await touchNav("touchStart", "settings");
@@ -660,6 +667,7 @@ try {
   await touchSegment("touchStart", handSegment("right"));
   await touchSegment("touchMove", handSegment("stacked"));
   await exist(`${handSegment("stacked")}[data-segment-drag-target]`);
+  await exist(".hand-settings .segment-glisse-lens[data-rim]");
   assert.ok(await lensAlpha(".hand-settings .segment-glass-selection") < .05);
   assert.match((await glassStyles(".hand-settings .segment-glass-selection"))[1], /radial-gradient/);
   assert.equal(await js(`${q(".layout")}.dataset.answerHand`), "right");
@@ -717,6 +725,10 @@ try {
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--experience-only")) {
     await page("stats");
+    const overviewGlass = ".stats-overview .workspace-glisse-surface";
+    await exist(overviewGlass);
+    assert.ok(await glassTextContrast("#stats-sync-status", overviewGlass) >= 4.5);
+    assert.deepEqual(await glassStyles(".stats-panel"), ["none", "none"]);
     await exist(".skill-card");
     assert.equal(await js('document.querySelectorAll(".skill-card").length'), 7);
     const emptySkill = '.skill-card[data-skill="share"]';
@@ -742,6 +754,7 @@ try {
     await call("Emulation.setFocusEmulationEnabled", { enabled: true });
     await click('[data-m="tools"]');
     await exist("dialog[open] .practice-tools button");
+    await exist("dialog[open] .dialog-glisse-surface");
     const toolWidths = await js('[...document.querySelectorAll(".practice-tools button")].map(button => button.offsetWidth)');
     assert.ok(toolWidths.every(width => width >= 44 && Math.abs(width - toolWidths[0]) <= 1));
     await click('[data-m="native"]');
@@ -853,7 +866,15 @@ try {
     await exist(".one-table-guided");
     assert.equal(await js('document.querySelector(".numeric-answer").value'), "1");
     assert.deepEqual(errors, []);
-    console.log("通过 · 计算题型卡片适配手机、平板和桌面，新题检测、键盘、本机续练和答题卡正常");
+    await call("Emulation.setDeviceMetricsOverride", smallPhone);
+    await until(async () => (await contents("#offline-status")) === "离线可用", "Service Worker 已缓存玻璃资源");
+    await call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await page("home");
+    await call("Page.reload", { ignoreCache: false });
+    await exist(`${glisseLens}[data-rim]`);
+    assert.equal(await js('navigator.onLine'), false);
+    await call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    console.log("通过 · 计算题型卡片适配手机、平板和桌面，新题检测、键盘、本机续练、答题卡及玻璃离线加载正常");
   } else if (process.argv.includes("--memory-only")) {
     await call("Emulation.setDeviceMetricsOverride", smallPhone);
     const startReview = '[data-action="start-memory"]';
@@ -948,6 +969,7 @@ try {
   } else {
   const drawerTrigger = '[data-action="analysis-drawer"]';
   const drawer = '#analysis-drawer[open]';
+  const drawerGlass = `${drawer} .dialog-glisse-surface`;
   const drawerClosed = () => until(() => js('!document.querySelector("#analysis-drawer").open'), "资料分析抽屉关闭");
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await js(`${q(drawerTrigger)}.focus()`);
@@ -957,9 +979,10 @@ try {
   assert.equal(await js(`getComputedStyle(${q(drawer)}).borderTopWidth`), "0px");
   assert.doesNotMatch(await js(`getComputedStyle(${q(drawer)}).boxShadow`), /inset/);
   assert.equal((await box(`${drawer} [data-close-drawer]`)).height, 44);
-  assert.match((await glassStyles(drawer))[0], /blur\(24px\)/);
-  assert.ok(await lensAlpha(drawer) < .9);
-  assert.ok(await glassTextContrast(`${drawer} small`, drawer, `${drawer} .drawer-option`) >= 4.5);
+  await exist(drawerGlass);
+  assert.match((await glassStyles(drawerGlass))[0], /blur\(24px\)/);
+  assert.ok(await lensAlpha(drawerGlass) < .9);
+  assert.ok(await glassTextContrast(`${drawer} small`, drawerGlass, `${drawer} .drawer-option`) >= 4.5);
   await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await drawerClosed();
@@ -972,8 +995,9 @@ try {
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await click(drawerTrigger);
   await exist(drawer);
-  assert.ok(await lensAlpha(drawer) < .9);
-  assert.ok(await glassTextContrast(`${drawer} small`, drawer, `${drawer} .drawer-option`) >= 4.5);
+  await exist(drawerGlass);
+  assert.ok(await lensAlpha(drawerGlass) < .9);
+  assert.ok(await glassTextContrast(`${drawer} small`, drawerGlass, `${drawer} .drawer-option`) >= 4.5);
   if (process.env.XINGCE_DRAWER_SCREENSHOT) {
     await js(`Promise.allSettled(${q(drawer)}.getAnimations().map(animation => animation.finished))`);
     const snap = await call("Page.captureScreenshot", { format: "png" });
@@ -1002,6 +1026,7 @@ try {
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   const splitPhone = { width: 390, height: 844, deviceScaleFactor: 1, mobile: true };
+  const trainingGlass = ".training-toolbar .workspace-glisse-surface";
   const checkChoiceSplit = async screen => {
     const question = await box(".round-reading");
     const controls = await box(".answer-dock");
@@ -1017,6 +1042,11 @@ try {
     await exist(".conversion-training");
     await exist(`#question-title .math-${topic === "toFraction" ? "percent" : "fraction"}`);
     await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: topic === "toFraction" ? "light" : "dark" }] });
+    await exist(trainingGlass);
+    assert.match((await glassStyles(trainingGlass))[0], /blur\(18px\)/);
+    assert.deepEqual(await glassStyles(".round-reading"), ["none", "none"]);
+    assert.equal((await glassStyles(".answer-dock"))[0], "none");
+    await js(`void (window.currentTrainingGlass = ${q(trainingGlass)})`);
     assert.equal(await clockBlendsWithSurface(".question-timer"), true);
     assert.equal(await js("getComputedStyle(document.body).backgroundImage"), "none", "作答页画布及状态栏备用底色一致");
     const notation = topic === "toFraction" ? ".math-fraction" : ".math-percent";
@@ -1043,6 +1073,7 @@ try {
     const chosen = topic === "toFraction" ? (correctOption + 1) % 4 : correctOption;
     await tap(`[data-choice="${chosen}"]`);
     assert.match(await contents(".feedback"), topic === "toFraction" ? /回答错误/ : /回答正确/);
+    assert.equal(await js(`window.currentTrainingGlass === ${q(trainingGlass)}`), true);
     assert.equal(await js(`document.querySelector('[data-choice="${correctOption}"]').classList.contains("correct")`), true);
     for (let index = 0; index < 4; index++) assert.deepEqual(await box(`[data-choice="${index}"]`), coordinates[index]);
     assert.deepEqual(await box("#next"), advance);
@@ -1096,6 +1127,14 @@ try {
   await click('[data-m="start"]');
   await position("1 / 10");
   assert.equal(await clockBlendsWithSurface(".configured-round .run-timer"), true);
+  await exist(`.configured-round ${trainingGlass}`);
+  await call("Emulation.setEmulatedMedia", { features: [
+    { name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-transparency", value: "reduce" },
+  ] });
+  await until(() => js(`!${q(trainingGlass)}`), "减少透明度时答题顶部用实色");
+  assert.deepEqual(await glassStyles(".training-toolbar"), ["none", "none"]);
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await exist(trainingGlass);
   assert.ok((await box(".training-toolbar")).y >= 11.9, "训练工具栏与屏幕边缘留出间距");
   assert.equal(await js('document.querySelector(".round-progress").value'), 1);
   assert.equal(await fitsViewport(".keypad-submit"), true);
@@ -1301,6 +1340,7 @@ try {
   assert.equal(await js('document.querySelector("[name=amount]")'), null);
   await click('[data-m="start"]');
   await exist(".one-table-guided");
+  await exist(".one-table-toolbar .workspace-glisse-surface");
   for (const screen of [reducedPhone, reducedLandscape]) {
     await call("Emulation.setDeviceMetricsOverride", screen);
     for (const selector of ['[data-m="table-submit"]', '[data-m="field-save-next"]', '.keypad [data-value="9"]']) {
@@ -1563,12 +1603,15 @@ try {
   assert.equal(await js('document.querySelectorAll(".type-option").length'), 8);
   assert.equal(await contents('.type-option[aria-pressed="true"]'), "随机");
   await exist('.type-option[aria-pressed="true"] .i-check');
+  const typeGlass = `${typeDialog} .dialog-glisse-surface`;
+  await exist(typeGlass);
+  await exist(`${typeDialog} .type-glisse-lens[data-rim]`);
   for (const scheme of ["light", "dark"]) {
     await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-    assert.ok(await lensAlpha(typeDialog) < .9, scheme);
+    assert.ok(await lensAlpha(typeGlass) < .9, scheme);
     for (const selected of ["true", "false"]) {
       const option = `.type-option[aria-pressed="${selected}"]`;
-      const contrast = await glassTextContrast(option, typeDialog, ".type-menu", option);
+      const contrast = await glassTextContrast(option, typeGlass, ".type-menu", option);
       assert.ok(contrast >= 4.5, `${scheme} ${option} 对比度 ${contrast.toFixed(2)}`);
       assert.ok((await box(option)).height >= 44);
     }
@@ -1669,6 +1712,10 @@ try {
   await call("Emulation.setDeviceMetricsOverride", desktop);
 
   await page("settings");
+  const updateGlass = ".settings-update .workspace-glisse-surface";
+  await exist(updateGlass);
+  assert.ok(await glassTextContrast("#update-status", updateGlass) >= 4.5);
+  assert.deepEqual(await glassStyles(".sync-login input"), ["none", "none"]);
   await click('[data-action="export"]');
   const backup = await until(async () => (await readdir(temp)).find(name => name.endsWith(".json") && name.startsWith("xingce")), "下载学习备份");
   const raw = await readFile(join(temp, basename(backup)), "utf8");
@@ -1817,9 +1864,12 @@ try {
   await page("stats");
   await alignedRows(".stats-grid > .stats-panel:not(.plan-stats)", 1);
   await exist(".stats-panel .activity-track");
+  const overviewGlass = ".stats-overview .workspace-glisse-surface";
+  await exist(overviewGlass);
   for (const scheme of ["dark", "light"]) {
     await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     assert.deepEqual(await chartColors(), [true, true], `${scheme} 统计图标和答题量使用同一种蓝色`);
+    assert.ok(await glassTextContrast("#stats-sync-status", overviewGlass) >= 4.5, scheme);
   }
   assert.ok(Math.abs((await box(".plan-stats")).width - (await box(".stats-grid")).width) < 1);
   await page("fill");
@@ -1827,6 +1877,8 @@ try {
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   await page("settings");
   await exist(".settings-grid");
+  await exist(updateGlass);
+  assert.ok(await glassTextContrast("#update-status", updateGlass) >= 4.5);
   const first = await box(".settings-grid .settings-panel:first-child");
   const second = await box(".settings-grid .settings-panel:nth-child(2)");
   assert.ok(first.y + first.height < second.y && Math.abs(first.x - second.x) < 1);
@@ -1968,6 +2020,18 @@ try {
   await js(`import("./learning.js").then(model => model.storeAttempts(${JSON.stringify([...batchFixtures, masteredFixture])}))`);
   await call("Page.reload", { ignoreCache: false });
   await exist('[data-id="batch-a"]');
+  const mistakeGlass = ".mistake-filters .workspace-glisse-surface";
+  await exist(mistakeGlass);
+  const originalScheme = await js('matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"');
+  for (const scheme of ["light", "dark"]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    assert.match((await glassStyles(mistakeGlass))[0], /blur\(18px\)/);
+    assert.ok(await lensAlpha(mistakeGlass) < .9);
+    assert.deepEqual(await glassStyles(".records > li"), ["none", "none"]);
+    assert.equal(await lensAlpha(".records > li"), 1);
+    assert.ok(await glassTextContrast(".records > li p", ".records > li") >= 4.5, scheme);
+  }
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: originalScheme }] });
   const manageMistakes = '[data-action="manage-mistakes"]';
   const selectAllMistakes = '[data-action="mistake-select-all"]';
   const deleteSelected = '[data-action="remove-selected-mistakes"]';
@@ -1983,6 +2047,7 @@ try {
   assert.equal(await js(`${q(deleteSelected)}.disabled`), true);
   await click(pickMistake("batch-a"));
   await click('[data-filter="resolved"]');
+  await exist(mistakeGlass);
   assert.equal(await js(`${q(pickMistake("batch-keep"))}.checked`), false);
   assert.equal(await js(`${q(deleteSelected)}.disabled`), true);
   await click('[data-filter="open"]');
@@ -2054,6 +2119,7 @@ try {
   await click("[data-plan-form] button[type=submit]");
   await exist("#plan-clock");
   assert.equal(await clockBlendsWithSurface("#plan-clock"), true);
+  await exist(`.plan-training ${trainingGlass}`);
   await call("Emulation.setDeviceMetricsOverride", smallPhone);
   assert.equal(await fitsViewport(planAction("finish")), true);
   assert.equal(await js(`${q(planAction("finish"))}.closest(".training-toolbar") !== null`), true);

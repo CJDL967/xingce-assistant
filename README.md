@@ -125,6 +125,8 @@ node scripts/browser-smoke.mjs --sync-only
 
 ## GitHub Pages 部署
 
+手机底栏、答题工具栏、错题本操作栏、学习统计概览、设置更新卡片、分段滑块、实战题型菜单和弹层使用 Glisse 渲染玻璃。它的浏览器资源在仓库内，可随 PWA 离线使用。更新依赖版本后，用 `npm ci --ignore-scripts` 安装锁定的依赖，再运行 `npm run build:glass` 生成资源和 [MIT 许可声明](./assets/glisse-LICENSE.txt)。日常运行及部署直接使用已生成的资源。
+
 本仓库已配置 Pages 从 `main` 的根目录发布。使用现有的 Git、Node.js 20+ 和已登录的 GitHub CLI，进入项目目录后运行以下命令。
 
 ~~~sh

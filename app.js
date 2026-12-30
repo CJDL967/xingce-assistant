@@ -60,6 +60,79 @@ let navLight;
 let navLightFrame;
 let navLightRelease;
 let suppressNavClick = false;
+const glassMounts = new Map();
+let glassRuntime;
+const workspaceGlass = document.createElement("div");
+workspaceGlass.className = "workspace-glisse";
+workspaceGlass.setAttribute("aria-hidden", "true");
+
+function mountGlass(host, className, variant = "clear", flattened = false) {
+  if (reduceGlass.matches || glassMounts.has(host)) return;
+  const mount = {};
+  glassMounts.set(host, mount);
+  glassRuntime ??= import("./assets/glisse-runtime.js");
+  glassRuntime.then(({ Glass, createElement, createRoot }) => {
+    if (!host.isConnected || glassMounts.get(host) !== mount) return;
+    mount.root = createRoot(host);
+    mount.root.render(createElement(Glass, {
+      className, variant, "data-glisse-refraction": flattened ? "off" : undefined,
+    }));
+  }).catch(() => unmountGlass(host));
+}
+
+function unmountGlass(host) {
+  const mount = glassMounts.get(host);
+  if (!mount) return;
+  glassMounts.delete(host);
+  mount.root?.unmount();
+  mount.cleanup?.();
+}
+
+new MutationObserver(() => {
+  for (const host of glassMounts.keys()) {
+    if (!host.isConnected) unmountGlass(host);
+  }
+}).observe(view, { childList: true, subtree: true });
+
+function refreshWorkspaceGlass() {
+  const surface = view.querySelector(".training-toolbar, .one-table-practice .one-table-toolbar, .stats-overview, .settings-update, .mistake-filters");
+  if (!surface || reduceGlass.matches) {
+    unmountGlass(workspaceGlass);
+    workspaceGlass.remove();
+    return;
+  }
+  // Keep the renderer attached across view updates, including each new answer.
+  if (workspaceGlass.parentElement !== surface) surface.prepend(workspaceGlass);
+  mountGlass(workspaceGlass, "workspace-glisse-surface", "regular", true);
+}
+
+function decorateDialog(dialog) {
+  if (reduceGlass.matches || !("ResizeObserver" in window) || !dialog.open || dialog.querySelector(":scope > .dialog-glisse")) return;
+  const panel = document.createElement("div");
+  panel.className = "dialog-glisse";
+  panel.setAttribute("aria-hidden", "true");
+  const fit = () => panel.style.setProperty("--dialog-glass-height", `${dialog.clientHeight}px`);
+  dialog.prepend(panel);
+  fit();
+  mountGlass(panel, "dialog-glisse-surface", "regular", true);
+  const size = new ResizeObserver(fit);
+  size.observe(dialog);
+  glassMounts.get(panel).cleanup = () => size.disconnect();
+  const selected = dialog.querySelector(".type-option-wrap:has([aria-pressed='true'])");
+  if (!selected) return;
+  const lens = document.createElement("div");
+  lens.className = "type-glisse";
+  lens.setAttribute("aria-hidden", "true");
+  selected.prepend(lens);
+  mountGlass(lens, "type-glisse-lens", "clear", true);
+}
+
+function undecorateDialog(dialog) {
+  for (const host of dialog.querySelectorAll(".dialog-glisse, .type-glisse")) {
+    unmountGlass(host);
+    host.remove();
+  }
+}
 const answerHandKey = `xingce:answer-hand:${new URL("./", import.meta.url).pathname}`;
 const readingSizeKey = `xingce:reading-size:${new URL("./", import.meta.url).pathname}`;
 const removedMistakesKey = `xingce:removed-mistakes:${new URL("./", import.meta.url).pathname}`;
@@ -180,11 +253,13 @@ function openModal(id, title, body) {
   dialogOpeners.set(modal, opener);
   modal.querySelector("[data-close-modal]").onclick = () => modal.close();
   modal.addEventListener("close", () => {
+    undecorateDialog(modal);
     if (modal.returnValue !== "focus-answer" && opener?.isConnected && opener !== document.body && !document.querySelector("dialog[open]")) {
       opener.focus({ preventScroll: true });
     }
   });
   modal.showModal();
+  decorateDialog(modal);
   return modal;
 }
 
@@ -507,7 +582,7 @@ function mistakes() {
   const openCount = records.filter(item => !item.resolved).length;
   const checked = matching.filter(({ attempt }) => selectedMistakes.has(attempt.id)).length;
   return `${heading("错题本")}
-    <div class="mistake-filters">
+    <section class="surface mistake-filters" aria-label="错题筛选和操作">
       <div class="segmented" role="group" aria-label="筛选错题">
         <button type="button" data-filter="open" aria-pressed="${mistakeFilter === "open"}">待复习 ${openCount}</button>
         <button type="button" data-filter="resolved" aria-pressed="${mistakeFilter === "resolved"}">已掌握 ${records.length - openCount}</button>
@@ -517,7 +592,7 @@ function mistakes() {
       ${matching.length && !managingMistakes ? '<button class="primary" type="button" data-action="review-mistakes">开始连练</button>' : ""}
       ${matching.length || managingMistakes ? `<button class="secondary" type="button" data-action="manage-mistakes"
         aria-pressed="${managingMistakes}">${managingMistakes ? "完成选择" : "批量管理"}</button>` : ""}
-    </div></div>
+    </div></section>
     ${matching.length ? `<ul class="records">${matching.map(({ attempt, misses }) => {
       const source = attempt.run;
       const sourceRoute = source?.mode === "daily" || source?.mode === "mixed" ? "plan-result" : "detail";
@@ -572,8 +647,10 @@ function stats() {
       ${total ? `<small>单题平均 ${time(average)}</small>` : ""}</div>`;
   }).join("");
   return `${heading("学习统计")}
-    <p id="stats-sync-status" class="stats-sync muted" role="status">${escape(statsSyncCopy(cloudSync.status()))}</p>
-    ${metrics(attempts)}
+    <section class="surface stats-overview" aria-label="学习统计概览">
+      <p id="stats-sync-status" class="stats-sync muted" role="status">${escape(statsSyncCopy(cloudSync.status()))}</p>
+      ${metrics(attempts)}
+    </section>
     <dl class="surface config-panel summary-list practice-comparison" aria-label="新题和原题复练对比">${progress}</dl>
     <div class="stats-grid">
     <section class="surface stats-panel" aria-labelledby="activity-title">
@@ -687,7 +764,7 @@ function settings() {
       </div>
       <p class="display-note">调整本机题目、材料和解析的大小。</p>
     </section>
-    <section class="surface settings-panel" aria-labelledby="version-title">
+    <section class="surface settings-panel settings-update" aria-labelledby="version-title">
       <div class="version-heading">
         <h2 id="version-title" class="panel-title">${panelSymbol("settings")}版本与更新</h2>
         <span class="version-chip"><span class="sr-only">当前版本 </span><strong id="app-version">${escape(appVersion)}</strong></span>
@@ -837,6 +914,19 @@ function selectionFrames(previous, x, y, width, height, originX, originY) {
   return [from, between(0.5, 1 + stretch, 0.98), between(0.88, 1 - stretch * 0.22, 1), to];
 }
 
+function useNavGlass() {
+  return mobileNavigation.matches && !reduceGlass.matches && navigation.hasAttribute("data-selection");
+}
+
+function refreshNavGlass() {
+  if (!useNavGlass()) {
+    unmountGlass(navSelection);
+    content.removeAttribute("data-glisse-backdrop");
+    return;
+  }
+  mountGlass(navSelection, "nav-glisse-lens");
+}
+
 function positionNavSelection(slide = false, startTime = document.timeline.currentTime) {
   const selected = navigation.querySelector('[aria-current="page"]');
   const navBounds = navigation.getBoundingClientRect();
@@ -847,6 +937,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
     navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
     navigation.style.removeProperty("--nav-drag-x");
     navSelectionBox = "";
+    refreshNavGlass();
     return;
   }
   if (!slide && navigation.hasAttribute("data-dragging")) return;
@@ -861,6 +952,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
   const previous = slide && navSelectionBox && !reduceMotion.matches ? navSelection.getBoundingClientRect() : null;
   selectionTransition?.cancel();
   delete navigation.dataset.dragging;
+  content.removeAttribute("data-glisse-backdrop");
   navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
   navigation.style.removeProperty("--nav-drag-x");
   navigation.dataset.selection = "";
@@ -868,6 +960,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
     navigation.style.setProperty(`--nav-selection-${property}`, box[index]);
   }
   navSelectionBox = nextBox;
+  refreshNavGlass();
   if (previous && previous.width && previous.height && tab.width && tab.height) {
     selectionTransition = animateTabElement(navSelection,
       selectionFrames(previous, x, y, tab.width, tab.height, originX, originY), startTime);
@@ -907,7 +1000,17 @@ function endNavLight(event, settle = false) {
   navLightRelease = setTimeout(clearNavLight, 90);
 }
 
-reduceGlass.addEventListener("change", clearNavLight);
+reduceGlass.addEventListener("change", () => {
+  clearNavLight();
+  refreshNavGlass();
+  refreshWorkspaceGlass();
+  for (const dialog of document.querySelectorAll("dialog[open]")) {
+    if (reduceGlass.matches) undecorateDialog(dialog);
+    else decorateDialog(dialog);
+  }
+  if (reduceGlass.matches) view.querySelectorAll(".segment-glass-selection").forEach(unmountGlass);
+});
+mobileNavigation.addEventListener("change", refreshNavGlass);
 mobileNavigation.addEventListener("change", clearNavLight);
 
 navigation.addEventListener("pointerdown", event => {
@@ -945,6 +1048,7 @@ navigation.addEventListener("pointermove", event => {
     selectionTransition?.cancel();
     navigation.setPointerCapture(event.pointerId);
     navigation.dataset.dragging = "";
+    if (glassMounts.has(navSelection)) content.setAttribute("data-glisse-backdrop", "");
   }
   const first = navigationLinks[0].getBoundingClientRect();
   const last = navigationLinks.at(-1).getBoundingClientRect();
@@ -1008,13 +1112,14 @@ function segmentBounds(group, element) {
 
 function segmentPill(group, { left, top, width, height }) {
   group.querySelector(".segment-glass-selection")?.remove();
-  const pill = document.createElement("span");
+  const pill = document.createElement("div");
   pill.className = "segment-glass-selection";
   pill.setAttribute("aria-hidden", "true");
   pill.style.width = `${width}px`;
   pill.style.height = `${height}px`;
   pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
   group.append(pill);
+  mountGlass(pill, "segment-glisse-lens", "clear", true);
   return pill;
 }
 
@@ -1205,6 +1310,7 @@ function render(moveFocus = false, tabDirection = 0) {
     current.page === "reasoning-run" || current.page === "mind-run" || current.page === "plan-run"));
   view.dataset.page = current.page;
   view.innerHTML = `${storageAvailable ? "" : '<p role="status" class="storage-warning">浏览器当前无法读取或保存学习记录。</p>'}${html}`;
+  refreshWorkspaceGlass();
   const tabStart = document.timeline.currentTime;
   const droppedTab = moveFocus && !navGesture && navigation.hasAttribute("data-dragging");
   positionNavSelection(droppedTab || previousTab !== navigation.querySelector('[aria-current="page"]'), tabStart);
@@ -1523,7 +1629,10 @@ view.addEventListener("click", event => {
     case "import": view.querySelector("#import-file").click(); break;
     case "sync-now": cloudSync.syncNow(); break;
     case "sync-logout": cloudSync.signOut(); break;
-    case "analysis-drawer": analysisDrawer.showModal(); break;
+    case "analysis-drawer":
+      analysisDrawer.showModal();
+      decorateDialog(analysisDrawer);
+      break;
   }
 });
 
@@ -1555,6 +1664,9 @@ document.querySelector(".skip").addEventListener("click", event => {
 
 analysisDrawer.addEventListener("click", event => {
   if (event.target === analysisDrawer || event.target.closest("[data-close-drawer]")) analysisDrawer.close();
+});
+analysisDrawer.addEventListener("close", () => {
+  if (!analysisDrawer.open) undecorateDialog(analysisDrawer);
 });
 const drawerHandle = analysisDrawer.querySelector(".drawer-handle");
 let drawerStart;

@@ -8,7 +8,7 @@ const versionFiles = [
   ["index.html", /<meta name="app-version" content="v(\d+)">/],
   ["sw.js", /const version = "v(\d+)";/],
 ];
-const siteFiles = ["index.html", "sw.js", "app.js", "styles.css", "manifest.webmanifest"];
+const siteFiles = ["index.html", "sw.js", "app.js", "styles.css", "manifest.webmanifest", "assets/glisse-runtime.js"];
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const github = path => JSON.parse(execFileSync("gh", ["api", path], { cwd: root, encoding: "utf8" }));
 const file = path => new URL(path, new URL("../", import.meta.url));

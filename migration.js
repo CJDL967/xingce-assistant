@@ -253,8 +253,8 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
     const modal = show("选择题型", `<div class="type-menu" role="group" aria-label="题型">
       ${Object.entries(practicalTypes).map(([key, label]) => {
         const selected = key === pref.practical.type;
-        return btn("set-practical-type", `<span>${label}</span>${selected ? icon("check") : ""}`, "type-option",
-          `data-value="${key}" aria-pressed="${selected}"${selected ? " autofocus" : ""}`);
+        return `<div class="type-option-wrap">${btn("set-practical-type", `<span>${label}</span>${selected ? icon("check") : ""}`, "type-option",
+          `data-value="${key}" aria-pressed="${selected}"${selected ? " autofocus" : ""}`)}</div>`;
       }).join("")}</div>`);
     modal.classList.add("type-dialog");
     modal.setAttribute("closedby", "any");
