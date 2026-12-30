@@ -6,6 +6,9 @@ const exponent = String.raw`(?:[²³⁴]|\^\d+)`;
 const operand = String.raw`${atom}(?:[%％]|${exponent})?`;
 const infix = String.raw`\s*[/÷×*+＋−－=＝≈□-]\s*`;
 const inlineFormula = new RegExp(String.raw`(?<![\w/])(?:${operand}(?:${infix}${operand})+|${atom}${exponent})(?![\w/])`, "gu");
+const blankLine = "＿";
+const blank = label => `<span class="formula-blank" role="img" aria-label="${label}">${blankLine}</span>`;
+const textWithBlanks = (text, escape) => text.split("□").map(escape).join(blank("待填答案"));
 
 export function displayDecimal(value) {
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
@@ -56,6 +59,8 @@ function formulaAtoms(tokens, escape) {
         parts.push({ html: `<msup>${base}${mathNumber(tokens[cursor++])}</msup>` });
       } else if (token === "%" && parts.length && !parts.at(-1).divide) {
         parts.push({ html: mathRow(parts.pop().html + mathOperator("%")) });
+      } else if (token === "□") {
+        parts.push({ html: `<mtext class="formula-blank">${blankLine}</mtext>` });
       } else if (/^\d/.test(token)) {
         parts.push({ html: mathNumber(token) });
       } else if (/^[A-Za-z]/.test(token)) {
@@ -84,16 +89,17 @@ function formulaAtoms(tokens, escape) {
 }
 
 export function formatFormula(source, escape) {
-  if (/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|\/?>)/.test(source)) return escape(source);
-  return source.split(/([=＝≈]|\s+□\s+(?=\S))/u).map(part => {
+  if (/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|\/?>)/.test(source)) return textWithBlanks(source, escape);
+  return source.split(/([=＝≈]|(?<=[\w%％)）])\s+□\s+(?=[\w(（−-]))/u).map((part, index) => {
     const text = part.trim();
     if (!text) return "";
+    if (index % 2) {
+      const relation = text === "□" ? blank("待填比较符号") : escape(operators[text] ?? text);
+      return `<span class="formula-relation"> ${relation} </span><wbr>`;
+    }
     const tokens = text.replaceAll("（", "(").replaceAll("）", ")").replaceAll("％", "%")
       .replace(/\+\s*[-−]\s*(?=\d)/g, "−").match(tokenPattern);
-    if (/^[=＝≈]$/u.test(text) || text === "□" && text !== part) {
-      return `<span class="formula-relation"> ${escape(operators[text] ?? text)} </span><wbr>`;
-    }
-    return mathElement(formulaAtoms(tokens, escape), escape(text));
+    return mathElement(formulaAtoms(tokens, escape), escape(text.replaceAll("□", "待填")));
   }).join("");
 }
 
@@ -107,9 +113,9 @@ export function formatMathText(source, escape) {
     for (const match of part.matchAll(inlineFormula)) {
       const text = match[0];
       const isDate = /^\d{4}([/-])\d{1,2}\1\d{1,2}$/.test(text);
-      html += escape(part.slice(end, match.index)) + (isDate ? escape(text) : formatFormula(text, escape));
+      html += textWithBlanks(part.slice(end, match.index), escape) + (isDate ? escape(text) : formatFormula(text, escape));
       end = match.index + match[0].length;
     }
-    return html + escape(part.slice(end));
+    return html + textWithBlanks(part.slice(end), escape);
   }).join("");
 }

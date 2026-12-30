@@ -1185,7 +1185,7 @@ export function createMigration({ view, escape, time, icon, heading, emptyState,
 
   function downloadSet() {
     const { questions, label } = dialogState;
-    const body = `行测助手 · ${label}\n\n${questions.map((item, index) => `${index + 1}. ${item.prompt}　_____\n`).join("\n")}`;
+    const body = `行测助手 · ${label}\n\n${questions.map((item, index) => `${index + 1}. ${item.prompt.replaceAll("□", "___")}　_____\n`).join("\n")}`;
     const url = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
     const download = document.createElement("a");
     download.href = url;

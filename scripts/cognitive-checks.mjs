@@ -37,6 +37,8 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await click(reason("start"));
   await exist(".reasoning-training .workspace-glisse-surface");
   await textMatch(".training-title strong", /多级数列/, "单选多级数列");
+  await exist(".reasoning-training .word-problem .formula-blank");
+  assert.doesNotMatch(await contents(".reasoning-training .word-problem"), /□/);
   await exist(".reason-ink canvas");
   assert.equal(await js(`document.querySelector('${reason("confirm")}').disabled`), true);
   const levelOptions = async () => {

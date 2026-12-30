@@ -234,17 +234,55 @@ function preferenceSwitch(name, label, value, attribute) {
 
 const dialogOpeners = new WeakMap();
 let dialogTrigger;
+let dialogPointerInput = false;
+let returnedDialogFocus;
+document.addEventListener("pointerdown", () => { dialogPointerInput = true; }, true);
+document.addEventListener("keydown", event => {
+  if (["Shift", "Alt", "Control", "Meta"].includes(event.key)) return;
+  dialogPointerInput = false;
+  if (returnedDialogFocus) returnedDialogFocus.dataset.dialogReturnFocus = "keyboard";
+}, true);
 view.addEventListener("click", event => {
   const control = event.target.closest("button, a");
   if (!control) return;
-  dialogTrigger = control;
-  setTimeout(() => { if (dialogTrigger === control) dialogTrigger = undefined; }, 0);
+  const trigger = { control, pointer: event.detail > 0 };
+  dialogTrigger = trigger;
+  setTimeout(() => { if (dialogTrigger === trigger) dialogTrigger = undefined; }, 0);
 }, true);
+
+function showGlassDialog(dialog, pointer = false) {
+  const autofocus = dialog.querySelector("[autofocus]");
+  if (!autofocus || pointer && autofocus.closest(".action-row")) {
+    autofocus?.removeAttribute("autofocus");
+    const title = dialog.querySelector("h2");
+    title.tabIndex = -1;
+    title.setAttribute("autofocus", "");
+  }
+  dialog.showModal();
+  decorateDialog(dialog);
+}
+
+function restoreDialogFocus(dialog) {
+  const opener = dialogOpeners.get(dialog);
+  if (dialog.returnValue === "focus-answer" || !opener?.isConnected ||
+      opener === document.body || document.querySelector("dialog[open]")) return;
+  if (returnedDialogFocus !== opener) {
+    returnedDialogFocus?.removeAttribute("data-dialog-return-focus");
+    returnedDialogFocus = opener;
+    opener.addEventListener("blur", () => {
+      opener.removeAttribute("data-dialog-return-focus");
+      if (returnedDialogFocus === opener) returnedDialogFocus = undefined;
+    }, { once: true });
+  }
+  opener.dataset.dialogReturnFocus = dialogPointerInput ? "pointer" : "keyboard";
+  opener.focus({ preventScroll: true });
+}
 
 function openModal(id, title, body) {
   const previous = view.querySelector("dialog");
+  const trigger = dialogTrigger?.control;
   const opener = previous?.open ? dialogOpeners.get(previous) :
-    dialogTrigger?.isConnected ? dialogTrigger : document.activeElement;
+    trigger?.isConnected ? trigger : document.activeElement;
   previous?.remove();
   view.insertAdjacentHTML("beforeend", `<dialog class="dialog" aria-labelledby="${id}"><div class="dialog-inner">
     <header class="dialog-heading"><h2 id="${id}">${title}</h2><button class="drawer-close" type="button" data-close-modal aria-label="关闭">×</button></header>
@@ -254,12 +292,9 @@ function openModal(id, title, body) {
   modal.querySelector("[data-close-modal]").onclick = () => modal.close();
   modal.addEventListener("close", () => {
     undecorateDialog(modal);
-    if (modal.returnValue !== "focus-answer" && opener?.isConnected && opener !== document.body && !document.querySelector("dialog[open]")) {
-      opener.focus({ preventScroll: true });
-    }
+    restoreDialogFocus(modal);
   });
-  modal.showModal();
-  decorateDialog(modal);
+  showGlassDialog(modal, dialogTrigger?.pointer);
   return modal;
 }
 
@@ -605,7 +640,7 @@ function mistakes() {
         ${range ? `<span class="mistake-answer-range">可接受范围 ${range}</span>` : ""}`;
       return managingMistakes ? `<li class="surface mistake-selectable"><label>
         <input type="checkbox" data-mistake-select value="${escape(attempt.id)}"
-          aria-label="选择错题 ${escape(attempt.question.prompt)}" ${selectedMistakes.has(attempt.id) ? "checked" : ""}>
+          aria-label="选择错题 ${escape(attempt.question.prompt.replaceAll("□", "待填"))}" ${selectedMistakes.has(attempt.id) ? "checked" : ""}>
         <span class="mistake-pick-detail"><span class="mistake-meta">${label}</span>
           <strong class="mistake-pick-prompt">${prompt}</strong><span class="record-label">${answers}</span>
         </span></label></li>` : `
@@ -1630,8 +1665,8 @@ view.addEventListener("click", event => {
     case "sync-now": cloudSync.syncNow(); break;
     case "sync-logout": cloudSync.signOut(); break;
     case "analysis-drawer":
-      analysisDrawer.showModal();
-      decorateDialog(analysisDrawer);
+      dialogOpeners.set(analysisDrawer, button);
+      showGlassDialog(analysisDrawer);
       break;
   }
 });
@@ -1666,7 +1701,9 @@ analysisDrawer.addEventListener("click", event => {
   if (event.target === analysisDrawer || event.target.closest("[data-close-drawer]")) analysisDrawer.close();
 });
 analysisDrawer.addEventListener("close", () => {
-  if (!analysisDrawer.open) undecorateDialog(analysisDrawer);
+  if (analysisDrawer.open) return;
+  undecorateDialog(analysisDrawer);
+  restoreDialogFocus(analysisDrawer);
 });
 const drawerHandle = analysisDrawer.querySelector(".drawer-handle");
 let drawerStart;

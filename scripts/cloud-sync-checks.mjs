@@ -88,7 +88,7 @@ export function cloudFixture() {
     setPushFailure: value => { pushFailure = value; } };
 }
 
-export async function checkCloudSync({ js, call, click, contents, exist, until, url, fixture }) {
+export async function checkCloudSync({ js, call, click, tap, pressKey, contents, exist, until, url, fixture }) {
   const device = cloudScopes.map(path => new URL(path, url).href);
   const prefKey = index => `xingce:preferences:${cloudScopes[index]}`;
   const navigate = async (index, suffix = "#settings") => {
@@ -594,12 +594,42 @@ export async function checkCloudSync({ js, call, click, contents, exist, until, 
   const conflictSummary = `${deleteGroup} summary`;
   if (await js(`Boolean(document.querySelector('${conflictSummary}'))`)) await click(conflictSummary);
   const deleteDraft = `${deleteGroup} [data-remove-draft]`;
-  await click(deleteDraft);
-  await click("[data-cancel-draft]");
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await js(`document.querySelector('${deleteDraft}').scrollIntoView({ block: "center", behavior: "instant" })`);
+  await tap(deleteDraft);
+  await exist("#discard-draft-label");
+  assert.equal(await js('document.activeElement.id'), "discard-draft-label", "触屏删除弹层聚焦标题");
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-cancel-draft]")).outlineStyle'), "none");
+  await tap("[data-cancel-draft]");
+  await until(() => js(`document.querySelector('${deleteDraft}').dataset.dialogReturnFocus === "pointer"`),
+    "触屏关闭确认框后返回删除按钮");
+  assert.deepEqual(await js(`(() => {
+    const button = document.querySelector('${deleteDraft}');
+    return [document.activeElement === button, getComputedStyle(button).outlineStyle];
+  })()`), [true, "none"]);
   await exist(deleteGroup);
   assert.equal(fixture.records.has(`preference:draft.end.${shared.id}`), false);
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
   await network(true);
-  await click(deleteDraft);
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await js(`document.querySelector('${deleteDraft}').focus()`);
+  await pressKey("Enter", "Enter", 13, "\r");
+  await exist("[data-cancel-draft]");
+  assert.deepEqual(await js(`(() => {
+    const button = document.querySelector("[data-cancel-draft]");
+    const { outlineWidth, outlineOffset } = getComputedStyle(button);
+    return [document.activeElement === button, outlineWidth, outlineOffset];
+  })()`), [true, "1px", "-3px"], "键盘打开时取消是默认安全选项，焦点线在按钮内部");
+  await pressKey("Escape", "Escape", 27);
+  await until(() => js(`document.querySelector('${deleteDraft}').dataset.dialogReturnFocus === "keyboard"`),
+    "键盘关闭确认框后返回删除按钮");
+  assert.deepEqual(await js(`(() => {
+    const button = document.querySelector('${deleteDraft}');
+    const { outlineWidth, outlineOffset } = getComputedStyle(button);
+    return [document.activeElement === button, outlineWidth, outlineOffset];
+  })()`), [true, "1px", "-3px"]);
+  await pressKey("Enter", "Enter", 13, "\r");
+  await call("Emulation.setFocusEmulationEnabled", { enabled: false });
   await click("[data-confirm-draft]");
   assert.equal(await js(`Boolean(document.querySelector('${deleteGroup}'))`), false);
   await call("Page.reload", { ignoreCache: false });
