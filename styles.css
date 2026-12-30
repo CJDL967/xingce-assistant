@@ -188,6 +188,8 @@ h1:focus, main:focus, .dialog:focus, .dialog h2[tabindex="-1"]:focus { outline: 
 }
 .nav {
   position: relative; isolation: isolate; display: grid; gap: 4px; margin-top: 30px; padding: 6px; border-radius: 22px;
+  touch-action: pan-x pinch-zoom;
+  -webkit-user-select: none; user-select: none;
 }
 @media (prefers-color-scheme: dark) {
   :is(.nav, .segmented, .preference-options, .type-menu) {
@@ -211,7 +213,7 @@ h1:focus, main:focus, .dialog:focus, .dialog h2[tabindex="-1"]:focus { outline: 
 .nav-selection {
   position: absolute; inset: 0 auto auto 0; pointer-events: none; z-index: -1;
   display: none; width: var(--nav-selection-width); height: var(--nav-selection-height);
-  transform: translate3d(var(--nav-drag-x, var(--nav-selection-x)), var(--nav-selection-y), 0);
+  transform: translate3d(var(--nav-drag-x, var(--nav-selection-x)), var(--nav-drag-y, var(--nav-selection-y)), 0);
   transform-origin: 0 0;
   border-radius: var(--pill-radius); border: 1px solid var(--glass-selection-edge);
   background: var(--glass-selection-background); box-shadow: var(--glass-selection-shadow);
@@ -272,6 +274,8 @@ main {
 }
 .draft-remove:not([data-dialog-return-focus="pointer"]):focus-visible { color: var(--danger); background: var(--danger-bg); }
 @media (hover: hover) {
+  .nav[data-selection] a { cursor: grab; }
+  .nav[data-dragging], .nav[data-dragging] a { cursor: grabbing; }
   .draft-remove:hover { color: var(--danger); background: var(--danger-bg); }
 }
 .draft-conflict-actions { display: flex; justify-content: end; padding-inline-end: 6px; }
@@ -726,7 +730,7 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
   }
   .brand { flex: 0 0 auto; padding: 0; }
   .brand img { width: 36px; height: 36px; border-radius: 11px; }
-  .nav { display: flex; flex-wrap: wrap; justify-content: center; margin: 0 auto; padding: 3px; }
+  .nav { display: flex; flex-wrap: wrap; justify-content: center; margin: 0 auto; padding: 3px; touch-action: pan-y pinch-zoom; }
   .nav a { min-height: 44px; gap: 5px; padding: 6px 11px; }
   .nav a .icon { width: 17px; height: 17px; }
   .sidebar-foot { margin: 0; padding: 0; }
@@ -767,7 +771,6 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
     width: min(420px, calc(100% - 24px)); margin: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 32px;
     --glass-fill: light-dark(#ffffffb8, #252525c7);
     touch-action: pan-y pinch-zoom;
-    -webkit-user-select: none; user-select: none;
   }
   .nav-selection { transition: background-color 160ms ease-out; }
   .nav[data-dragging] {
@@ -1017,6 +1020,8 @@ kbd { font: inherit; background: var(--muted-surface); border: 1px solid var(--b
   .practice-config:not(.practice-config-split) .practice-preferences { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 @media (hover: hover) {
+  :is(.segmented, .preference-options):not([data-segment-dragging]) > :is(button:not(:disabled), .preference-option:not(:has(:disabled))) { cursor: grab; }
+  [data-segment-dragging], [data-segment-dragging] > :is(button, .preference-option) { cursor: grabbing; }
   .preference-options:not([data-segment-dragging]) .preference-option:not(:has(:checked)):hover,
   .preference-switch:hover { background: var(--surface); }
 }

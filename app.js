@@ -48,10 +48,14 @@ const navSelection = navigation.querySelector(".nav-selection");
 const navOptics = navigation.querySelector(".nav-optics");
 const navigationLinks = [...navigation.querySelectorAll("a")];
 const mobileNavigation = matchMedia("(max-width: 699px)");
+const sideNavigation = matchMedia("(min-width: 1200px) and (not (any-pointer: coarse))");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const reduceGlass = matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more)");
 const mainTabs = navigationLinks.map(link => link.hash);
 const tabTiming = { duration: 310, easing: "cubic-bezier(.22, .75, .25, 1)" };
+const tabTapDuration = 390;
+const tabTapTiming = { duration: tabTapDuration, easing: "linear" };
+const tabTapPageTiming = { ...tabTiming, duration: tabTapDuration };
 let navSelectionBox = "";
 let selectionTransition;
 let tabTransition;
@@ -60,6 +64,7 @@ let navLight;
 let navLightFrame;
 let navLightRelease;
 let suppressNavClick = false;
+let tappedTabHash;
 const glassMounts = new Map();
 let glassRuntime;
 const workspaceGlass = document.createElement("div");
@@ -920,13 +925,13 @@ function start({ page, key }) {
   session = { key, question, missed, index: 1, focus: true, active: 0, started: document.hidden ? null : performance.now() };
 }
 
-function animateTabElement(element, keyframes, startTime) {
-  const animation = element.animate(keyframes, tabTiming);
+function animateTabElement(element, keyframes, startTime, timing = tabTiming) {
+  const animation = element.animate(keyframes, timing);
   if (startTime !== null) animation.startTime = startTime;
   return animation;
 }
 
-function selectionFrames(previous, x, y, width, height, originX, originY) {
+function selectionFrames(previous, x, y, width, height, originX, originY, spring = false) {
   const fromX = previous.left - originX;
   const fromY = previous.top - originY;
   const at = (left, top, scaleX, scaleY) => ({
@@ -940,12 +945,23 @@ function selectionFrames(previous, x, y, width, height, originX, originY) {
   const travelY = y + height / 2 - startCenterY;
   if (!mobileNavigation.matches || Math.abs(travelX) < 6) return [from, to];
 
-  const stretch = Math.min(0.14, Math.abs(travelX) / (width * 10));
-  const between = (progress, scaleX, scaleY) => {
+  const distance = Math.abs(travelX);
+  const stretch = Math.min(spring ? 0.2 : 0.14, distance / (width * 10));
+  const between = (progress, scaleX, scaleY, offset = progress) => {
     const left = startCenterX + travelX * progress - width * scaleX / 2;
     const top = startCenterY + travelY * progress - height * scaleY / 2;
-    return { ...at(left, top, scaleX, scaleY), offset: progress };
+    return { ...at(left, top, scaleX, scaleY), offset };
   };
+  if (spring) {
+    const overshoot = Math.min(0.06, 6 / distance);
+    return [
+      { ...from, easing: "ease-out" },
+      { ...between(0.36, 1 + stretch, 1 - stretch * 0.34, 0.24), easing: "cubic-bezier(.25, .45, .4, 1)" },
+      { ...between(1 + overshoot, 1 - stretch * 0.22, 1 + stretch * 0.36, 0.65), easing: "ease-in-out" },
+      { ...between(1 - overshoot * 0.3, 1 + stretch * 0.12, 1 - stretch * 0.12, 0.84), easing: "ease-out" },
+      to,
+    ];
+  }
   return [from, between(0.5, 1 + stretch, 0.98), between(0.88, 1 - stretch * 0.22, 1), to];
 }
 
@@ -962,7 +978,7 @@ function refreshNavGlass() {
   mountGlass(navSelection, "nav-glisse-lens");
 }
 
-function positionNavSelection(slide = false, startTime = document.timeline.currentTime) {
+function positionNavSelection(slide = false, startTime = document.timeline.currentTime, spring = false) {
   const selected = navigation.querySelector('[aria-current="page"]');
   const navBounds = navigation.getBoundingClientRect();
   if (!selected || !navBounds.width || !navBounds.height) {
@@ -971,6 +987,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
     delete navigation.dataset.dragging;
     navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
     navigation.style.removeProperty("--nav-drag-x");
+    navigation.style.removeProperty("--nav-drag-y");
     navSelectionBox = "";
     refreshNavGlass();
     return;
@@ -990,6 +1007,7 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
   content.removeAttribute("data-glisse-backdrop");
   navigation.querySelector("[data-drag-target]")?.removeAttribute("data-drag-target");
   navigation.style.removeProperty("--nav-drag-x");
+  navigation.style.removeProperty("--nav-drag-y");
   navigation.dataset.selection = "";
   for (const [index, property] of ["x", "y", "width", "height"].entries()) {
     navigation.style.setProperty(`--nav-selection-${property}`, box[index]);
@@ -998,7 +1016,8 @@ function positionNavSelection(slide = false, startTime = document.timeline.curre
   refreshNavGlass();
   if (previous && previous.width && previous.height && tab.width && tab.height) {
     selectionTransition = animateTabElement(navSelection,
-      selectionFrames(previous, x, y, tab.width, tab.height, originX, originY), startTime);
+      selectionFrames(previous, x, y, tab.width, tab.height, originX, originY, spring),
+      startTime, spring ? tabTapTiming : tabTiming);
   }
 }
 
@@ -1051,33 +1070,49 @@ mobileNavigation.addEventListener("change", clearNavLight);
 navigation.addEventListener("pointerdown", event => {
   if (!event.isPrimary) return;
   suppressNavClick = false;
-  if (!mobileNavigation.matches || event.pointerType !== "touch" ||
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       !navigation.hasAttribute("data-selection")) return;
-  navGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
-  if (!reduceMotion.matches && !reduceGlass.matches) {
+  navGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    vertical: sideNavigation.matches, dragging: false };
+  if (mobileNavigation.matches && !reduceMotion.matches && !reduceGlass.matches) {
     clearTimeout(navLightRelease);
     navLight = { pointer: event.pointerId };
     moveNavLight(event);
   }
 });
 
-function navTargetAt(x) {
-  return navigationLinks.find(link => x <= link.getBoundingClientRect().right) ?? navigationLinks.at(-1);
+function nearestDragTarget(event, tabs) {
+  let closest;
+  let closestDistance = Infinity;
+  for (const tab of tabs) {
+    const { left, right, top, bottom } = tab.bounds;
+    const dx = Math.max(left - event.clientX, 0, event.clientX - right);
+    const dy = Math.max(top - event.clientY, 0, event.clientY - bottom);
+    const distance = dx * dx + dy * dy;
+    if (distance < closestDistance) {
+      closest = tab;
+      closestDistance = distance;
+    }
+  }
+  return closest;
 }
 
+navigation.addEventListener("dragstart", event => event.preventDefault());
 navigation.addEventListener("pointermove", event => {
   if (event.pointerId === navLight?.pointer) moveNavLight(event);
   if (event.pointerId !== navGesture?.pointer) return;
+  const { vertical } = navGesture;
   if (!navGesture.dragging) {
     const dx = Math.abs(event.clientX - navGesture.x);
     const dy = Math.abs(event.clientY - navGesture.y);
-    if (dy >= 10 && dy >= dx) {
+    const [along, across] = vertical ? [dy, dx] : [dx, dy];
+    if (across >= 10 && across >= along) {
       suppressNavClick = true;
       navGesture = undefined;
       endNavLight(event);
       return;
     }
-    if (dx < 10 || dx <= dy) return;
+    if (along < 10 || along <= across) return;
     navGesture.dragging = true;
     suppressNavClick = true;
     selectionTransition?.cancel();
@@ -1085,13 +1120,23 @@ navigation.addEventListener("pointermove", event => {
     navigation.dataset.dragging = "";
     if (glassMounts.has(navSelection)) content.setAttribute("data-glisse-backdrop", "");
   }
-  const first = navigationLinks[0].getBoundingClientRect();
-  const last = navigationLinks.at(-1).getBoundingClientRect();
+  const tabs = navigationLinks.map(link => ({ link, bounds: link.getBoundingClientRect() }));
+  const { link: target, bounds } = nearestDragTarget(event, tabs);
+  const navBounds = navigation.getBoundingClientRect();
   const pill = navSelection.getBoundingClientRect();
-  const left = Math.max(first.left, Math.min(last.right - pill.width, event.clientX - pill.width / 2));
-  const origin = navigation.getBoundingClientRect().left + navigation.clientLeft;
-  navigation.style.setProperty("--nav-drag-x", `${left - origin}px`);
-  const target = navTargetAt(event.clientX);
+  const originX = navBounds.left + navigation.clientLeft;
+  const originY = navBounds.top + navigation.clientTop;
+  if (vertical) {
+    const top = Math.max(tabs[0].bounds.top,
+      Math.min(tabs.at(-1).bounds.bottom - pill.height, event.clientY - pill.height / 2));
+    navigation.style.setProperty("--nav-drag-y", `${top - originY}px`);
+  } else {
+    const row = tabs.filter(tab => Math.abs(tab.bounds.top - bounds.top) < 1);
+    const left = Math.max(row[0].bounds.left,
+      Math.min(row.at(-1).bounds.right - pill.width, event.clientX - pill.width / 2));
+    navigation.style.setProperty("--nav-drag-x", `${left - originX}px`);
+    navigation.style.setProperty("--nav-drag-y", `${bounds.top - originY}px`);
+  }
   if (navGesture.target !== target) {
     navGesture.target?.removeAttribute("data-drag-target");
     target.setAttribute("data-drag-target", "");
@@ -1104,7 +1149,8 @@ function endNavGesture(event, commit = false) {
   const { dragging } = navGesture;
   navGesture = undefined;
   if (!dragging) return;
-  const target = commit && mobileNavigation.matches ? navTargetAt(event.clientX) : undefined;
+  const target = commit ? nearestDragTarget(event,
+    navigationLinks.map(link => ({ link, bounds: link.getBoundingClientRect() }))).link : undefined;
   if (target && target.hash !== (location.hash || "#home")) {
     location.hash = target.hash;
     return;
@@ -1120,15 +1166,26 @@ navigation.addEventListener("pointercancel", event => {
   endNavLight(event);
   endNavGesture(event);
 });
+navigation.addEventListener("pointerleave", event => {
+  if (navGesture?.dragging) return;
+  endNavLight(event);
+  endNavGesture(event);
+});
 navigation.addEventListener("lostpointercapture", event => {
   if (event.target !== navigation) return;
   endNavLight(event);
   endNavGesture(event);
 });
 navigation.addEventListener("click", event => {
-  if (!suppressNavClick || event.detail === 0) return;
-  suppressNavClick = false;
-  event.preventDefault();
+  if (suppressNavClick && event.detail !== 0) {
+    suppressNavClick = false;
+    event.preventDefault();
+    return;
+  }
+  if (!mobileNavigation.matches || event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest("a[href]");
+  if (link && link.hash !== location.hash) tappedTabHash = link.hash;
 }, true);
 
 let segmentFrame;
@@ -1137,6 +1194,7 @@ let suppressSegmentClick = false;
 const segmentOptions = ".segmented, .preference-options";
 const segmentItems = "button[aria-pressed], .preference-option";
 const selectedSegment = 'button[aria-pressed="true"], .preference-option:has(:checked)';
+const disabledSegment = ":disabled, :has(:disabled)";
 const segmentKey = group => group.getAttribute("aria-label") ?? group.querySelector("input[type=radio]")?.name;
 
 function segmentBounds(group, element) {
@@ -1186,51 +1244,58 @@ view.addEventListener("pointerdown", event => {
   if (!event.isPrimary) return;
   suppressSegmentClick = false;
   segmentGesture = undefined;
-  if (event.pointerType !== "touch") return;
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const option = event.target.closest(segmentItems);
   const group = option?.parentElement;
   const selected = group?.matches(segmentOptions) && group.querySelector(selectedSegment);
-  if (selected) segmentGesture = { group, option, selected, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+  if (selected && !option.matches(disabledSegment)) {
+    segmentGesture = { group, selected, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+  }
 });
 
-function segmentTargetAt(options, x) {
-  return options.find(option => x <= option.getBoundingClientRect().right) ?? options.at(-1);
+function segmentDragOptions(group) {
+  return [...group.querySelectorAll(segmentItems)].filter(option => !option.matches(disabledSegment))
+    .map(option => ({ option, bounds: option.getBoundingClientRect() }));
 }
 
+view.addEventListener("dragstart", event => {
+  if (event.target.closest(segmentOptions)) event.preventDefault();
+});
 view.addEventListener("pointermove", event => {
   const gesture = segmentGesture;
   if (event.pointerId !== gesture?.pointer) return;
-  const { group, selected, option } = gesture;
+  const { group, selected } = gesture;
   if (!group.isConnected) {
     segmentGesture = undefined;
     return;
   }
+  const options = segmentDragOptions(group);
+  if (options.length < 2) return;
   if (!gesture.pill) {
     const dx = Math.abs(event.clientX - gesture.x);
     const dy = Math.abs(event.clientY - gesture.y);
-    if (dy >= 10 && dy >= dx) { segmentGesture = undefined; return; }
-    if (dx < 10 || dx <= dy) return;
-    const row = [...group.querySelectorAll(segmentItems)].filter(item => {
-      const bounds = item.getBoundingClientRect();
-      return gesture.y >= bounds.top && gesture.y <= bounds.bottom && !item.matches(":disabled, :has(:disabled)");
-    });
-    if (row.length < 2) { segmentGesture = undefined; return; }
+    const multiRow = Math.abs(options[0].bounds.top - options.at(-1).bounds.top) >= 1;
+    const horizontal = event.pointerType === "touch" || !multiRow;
+    if (horizontal && dy >= 10 && dy >= dx) { segmentGesture = undefined; return; }
+    if ((horizontal ? dx : Math.max(dx, dy)) < 10) return;
     cancelAnimationFrame(segmentFrame);
-    gesture.row = row;
-    gesture.bounds = segmentBounds(group, row.includes(selected) ? group.querySelector(".segment-glass-selection") ?? selected : option);
+    gesture.bounds = segmentBounds(group, group.querySelector(".segment-glass-selection") ?? selected);
     gesture.pill = segmentPill(group, gesture.bounds);
     group.setPointerCapture(event.pointerId);
     group.dataset.segmentDragging = "";
     suppressSegmentClick = true;
   }
-  const { row, bounds, pill } = gesture;
-  const first = row[0].getBoundingClientRect();
-  const last = row.at(-1).getBoundingClientRect();
-  const left = Math.max(first.left, Math.min(last.right - bounds.width, event.clientX - bounds.width / 2));
-  const origin = group.getBoundingClientRect().left + group.clientLeft;
-  pill.style.transform = `translate3d(${left - origin}px, ${bounds.top}px, 0)`;
+  const { bounds, pill } = gesture;
+  const { option: target, bounds: targetBounds } = nearestDragTarget(event, options);
+  const row = options.filter(item => Math.abs(item.bounds.top - targetBounds.top) < 1);
+  const first = row[0].bounds.left;
+  const last = row.at(-1).bounds.right;
+  const width = Math.min(bounds.width, last - first);
+  const left = Math.max(first, Math.min(last - width, event.clientX - width / 2));
+  const origin = group.getBoundingClientRect();
+  pill.style.width = `${width}px`;
+  pill.style.transform = `translate3d(${left - origin.left - group.clientLeft}px, ${targetBounds.top - origin.top - group.clientTop}px, 0)`;
   pill.style.setProperty("--segment-light-x", `${event.clientX - left}px`);
-  const target = segmentTargetAt(row, event.clientX);
   if (target !== gesture.target) {
     gesture.target?.removeAttribute("data-segment-drag-target");
     target.setAttribute("data-segment-drag-target", "");
@@ -1242,11 +1307,11 @@ function endSegmentGesture(event, commit = false) {
   const gesture = segmentGesture;
   if (event.pointerId !== gesture?.pointer) return;
   segmentGesture = undefined;
-  const { group, pill, selected, row, target } = gesture;
+  const { group, pill, selected, target } = gesture;
   if (!pill || !group.isConnected) return;
   const from = segmentBounds(group, pill);
   const fromFill = getComputedStyle(pill).backgroundColor;
-  const choice = commit ? segmentTargetAt(row, event.clientX) : selected;
+  const choice = (commit && nearestDragTarget(event, segmentDragOptions(group))?.option) || selected;
   const index = [...group.querySelectorAll(segmentItems)].indexOf(choice);
   target?.removeAttribute("data-segment-drag-target");
   delete group.dataset.segmentDragging;
@@ -1257,6 +1322,9 @@ function endSegmentGesture(event, commit = false) {
 
 view.addEventListener("pointerup", event => endSegmentGesture(event, true));
 view.addEventListener("pointercancel", endSegmentGesture);
+view.addEventListener("pointerleave", event => {
+  if (!segmentGesture?.pill) endSegmentGesture(event);
+});
 view.addEventListener("lostpointercapture", event => {
   if (event.target === segmentGesture?.group) endSegmentGesture(event);
 });
@@ -1271,7 +1339,7 @@ view.addEventListener("click", event => {
   const option = event.target.closest(segmentItems);
   const group = option?.parentElement;
   const selected = group?.matches(segmentOptions) && group.querySelector(selectedSegment);
-  if (!selected || selected === option || option.disabled) return;
+  if (!selected || selected === option || option.matches(disabledSegment)) return;
   const itemIndex = [...group.querySelectorAll(segmentItems)].indexOf(option);
   slideSegment(group, itemIndex, segmentBounds(group, group.querySelector(".segment-glass-selection") ?? selected));
 }, true);
@@ -1297,7 +1365,7 @@ function focusReviewSource() {
   source.scrollIntoView({ block: "start", behavior: "instant" });
 }
 
-function render(moveFocus = false, tabDirection = 0) {
+function render(moveFocus = false, tabDirection = 0, tappedTab = false) {
   const current = route();
   const migrationPage = migrationPages.includes(current.page);
   const cognitivePage = [...mindPages, ...reasoningPages].includes(current.page);
@@ -1348,7 +1416,8 @@ function render(moveFocus = false, tabDirection = 0) {
   refreshWorkspaceGlass();
   const tabStart = document.timeline.currentTime;
   const droppedTab = moveFocus && !navGesture && navigation.hasAttribute("data-dragging");
-  positionNavSelection(droppedTab || previousTab !== navigation.querySelector('[aria-current="page"]'), tabStart);
+  const spring = animatePage && tappedTab && !droppedTab;
+  positionNavSelection(droppedTab || previousTab !== navigation.querySelector('[aria-current="page"]'), tabStart, spring);
   if (current.page === "home" && view.querySelector("[data-resume-deadline]")) {
     resumeTimer = setInterval(() => {
       for (const element of view.querySelectorAll("[data-resume-deadline]")) {
@@ -1370,7 +1439,8 @@ function render(moveFocus = false, tabDirection = 0) {
     }
   }
   if (pageFrom) {
-    tabTransition = animateTabElement(view, [pageFrom, { opacity: 1, transform: "translateX(0)" }], tabStart);
+    tabTransition = animateTabElement(view, [pageFrom, { opacity: 1, transform: "translateX(0)" }],
+      tabStart, spring ? tabTapPageTiming : tabTiming);
   }
   if (current.sourceAttempt) focusReviewSource();
   if (trainingPage && session && session.choice === undefined) {
@@ -1766,6 +1836,8 @@ reduceMotion.addEventListener("change", () => {
 });
 window.addEventListener("hashchange", event => {
   if (new URL(event.newURL).hash !== location.hash) return;
+  const tappedTab = tappedTabHash === location.hash;
+  tappedTabHash = undefined;
   if (analysisDrawer.open) analysisDrawer.close();
   if (!migration.leave(route().page)) {
     history.replaceState(history.state, "", renderedHash || "#home");
@@ -1788,7 +1860,7 @@ window.addEventListener("hashchange", event => {
   trainingPlan.leave(next.page, next.key);
   renderedHash = location.hash;
   session = undefined;
-  render(true, previousTab >= 0 && nextTab >= 0 ? Math.sign(nextTab - previousTab) : 0);
+  render(true, previousTab >= 0 && nextTab >= 0 ? Math.sign(nextTab - previousTab) : 0, tappedTab);
 });
 window.addEventListener("focus", () => {
   if (route().page === "mind-history") mind.refresh();

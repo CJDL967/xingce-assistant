@@ -228,6 +228,20 @@ try {
     }
     await call("Input.dispatchTouchEvent", { type, touchPoints });
   };
+  const mouseDragSegment = async (from, to) => {
+    await exist(from);
+    await exist(to);
+    await js(`${q(from)}.parentElement.scrollIntoView({ block: "center", behavior: "instant" })`);
+    const start = await box(from);
+    const end = await box(to);
+    const point = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", ...point(start), button: "left", buttons: 1, clickCount: 1 });
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point(end), buttons: 1 });
+    await exist(`${to}[data-segment-drag-target]`);
+    assert.equal(await js(`${q(from)}.getAttribute("aria-pressed") === "true" || !!${q(from)}.querySelector(":checked")`), true);
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", ...point(end), button: "left", buttons: 0, clickCount: 1 });
+    await until(() => js(`!document.querySelector("[data-segment-dragging]")`), "松手后结束分段滑块拖动");
+  };
   const alignedRows = async (selector, pairs) => {
     await exist(selector);
     const cards = await js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(el => {
@@ -495,8 +509,12 @@ try {
     await call("Emulation.setDeviceMetricsOverride", screen);
     await until(navAligned, "导航胶囊跟随当前布局");
     const from = await box(".nav-selection");
-    await click('.nav [href="#stats"]');
-    await exist('.nav [href="#stats"][aria-current="page"]');
+    const target = axis === "x" ? '.nav [href="#settings"]' : '.nav [href="#stats"]';
+    if (axis === "x") {
+      await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+      await tap(target);
+    } else await click(target);
+    await exist(`${target}[aria-current="page"]`);
     assert.equal(await js(`(() => {
       const pill = document.querySelector(".nav-selection").getAnimations().find(animation => !animation.transitionProperty);
       const [page] = document.querySelector("#view").getAnimations();
@@ -505,12 +523,17 @@ try {
     })()`), true, "导航滑块和页面共用动画起点和时长");
     if (axis === "x") {
       assert.equal(await js(`(() => {
-        const animation = document.querySelector(".nav-selection").getAnimations().find(item => !item.transitionProperty);
-        const scales = animation.effect.getKeyframes().map(frame => new DOMMatrixReadOnly(frame.transform).a);
-        return scales[0] === 1 && scales[1] > 1.05 && scales[2] < 1 && scales.at(-1) === 1;
-      })()`), true, "手机胶囊移动时轻微拉伸，落点收回原尺寸");
+        const pill = document.querySelector(".nav-selection");
+        const animation = pill.getAnimations().find(item => !item.transitionProperty);
+        const frames = animation.effect.getKeyframes().map(frame => new DOMMatrixReadOnly(frame.transform));
+        const centers = frames.map(frame => frame.m41 + frame.a * pill.offsetWidth / 2);
+        const overshoot = centers[2] - centers.at(-1);
+        return frames[1].a > 1.05 && frames[1].d < 1 && frames[2].a < 1 && frames[2].d > 1 &&
+          overshoot > 1 && overshoot <= 7 && centers[3] < centers.at(-1) && frames.at(-1).a === 1;
+      })()`), true, "手机点按后胶囊拉伸、越过落点再回弹");
+      await call("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
-    await until(navAligned, "滑动后对齐统计入口");
+    await until(navAligned, "切换后对齐目标入口");
     assert.ok((await box(".nav-selection"))[axis] > from[axis]);
     await click('.nav [href="#home"]');
     await exist('.nav [href="#home"][aria-current="page"]');
@@ -607,8 +630,8 @@ try {
   assert.equal(await js(`(() => {
     const pill = document.querySelector(".nav-selection").getAnimations().find(animation => !animation.transitionProperty);
     const [page] = document.querySelector("#view").getAnimations();
-    return !!pill && !!page && pill.startTime === page.startTime;
-  })()`), true, "手指松开后，页面与滑块在同一帧开始");
+    return !!pill && !!page && pill.startTime === page.startTime && pill.effect.getTiming().duration === 310;
+  })()`), true, "拖动松手沿用原有动画时长，页面与滑块在同一帧开始");
   assert.equal(await js('document.querySelector("#content").hasAttribute("data-glisse-backdrop")'), false);
   await until(() => js('!document.querySelector(".nav-optics[data-lit]")'), "松手后高光淡出");
   await until(navAligned, "从训练拖到设置");
@@ -720,8 +743,41 @@ try {
   await click('.nav [href="#home"]');
   await exist('.nav [href="#home"][aria-current="page"]');
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
-  await call("Emulation.setDeviceMetricsOverride", desktop);
-  console.log("通过 · 侧栏竖向滑动、手机底栏横向滑动、减少动态效果时直接切换");
+  for (const [screen, touch, axis] of [
+    [tabletPortrait, true, "x"], [{ ...tabletLandscape, width: 1366 }, true, "x"],
+    [{ ...desktop, width: 1000 }, false, "x"], [desktop, false, "y"],
+  ]) {
+    await call("Emulation.setDeviceMetricsOverride", screen);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: touch });
+    await until(navAligned, "宽屏导航对齐当前入口");
+    const from = await box(".nav-selection");
+    if (touch) {
+      await touchNav("touchStart", "home");
+      await touchNav("touchMove", "stats");
+    } else {
+      const mouseNav = async (type, hash) => {
+        const { x, y, width, height } = await box(`.nav [href="#${hash}"]`);
+        await call("Input.dispatchMouseEvent", { type, x: x + width / 2, y: y + height / 2,
+          button: type === "mouseMoved" ? "none" : "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+      };
+      await mouseNav("mousePressed", "home");
+      await mouseNav("mouseMoved", "stats");
+    }
+    await exist('.nav [href="#stats"][data-drag-target]');
+    assert.ok((await box(".nav-selection"))[axis] > from[axis], "玻璃滑块沿当前导航方向移动");
+    assert.equal(await js("location.hash"), "#home", "拖动时预览目标，松手后切换页面");
+    if (touch) await touchNav("touchEnd");
+    else {
+      const { x, y, width, height } = await box('.nav [href="#stats"]');
+      await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + width / 2, y: y + height / 2,
+        button: "left", buttons: 0, clickCount: 1 });
+    }
+    await exist('.nav [href="#stats"][aria-current="page"]');
+    await until(navAligned, "松手后玻璃滑块对齐目标入口");
+    await (touch ? tap : click)('.nav [href="#home"]');
+    await exist('.nav [href="#home"][aria-current="page"]');
+  }
+  console.log("通过 · 手机底栏、iPad 横栏和电脑侧栏可拖动；减少动态效果时直接切换");
 
   if (cloud) {
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -729,6 +785,45 @@ try {
     assert.equal(expectedAuthErrors.size, 0);
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--experience-only")) {
+    await page("settings");
+    await mouseDragSegment(handSegment("right"), handSegment("stacked"));
+    await exist(`${handSegment("stacked")}[aria-pressed="true"]`);
+    await mouseDragSegment(handSegment("stacked"), handSegment("right"));
+    await mouseDragSegment(readingSegment("standard"), readingSegment("extra"));
+    await exist(`${readingSegment("extra")}[aria-pressed="true"]`);
+    await mouseDragSegment(readingSegment("extra"), readingSegment("standard"));
+    await call("Emulation.setDeviceMetricsOverride", tabletPortrait);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await touchSegment("touchStart", readingSegment("standard"));
+    await touchSegment("touchMove", readingSegment("extra"));
+    await exist(`${readingSegment("extra")}[data-segment-drag-target]`);
+    await touchSegment("touchEnd");
+    await exist(`${readingSegment("extra")}[aria-pressed="true"]`);
+    await tap(readingSegment("standard"));
+    await exist(`${readingSegment("standard")}[aria-pressed="true"]`);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await call("Emulation.setDeviceMetricsOverride", desktop);
+    await page("mistakes");
+    await mouseDragSegment('[data-filter="open"]', '[data-filter="resolved"]');
+    await exist('[data-filter="resolved"][aria-pressed="true"]');
+    await mouseDragSegment('[data-filter="resolved"]', '[data-filter="open"]');
+    await page("calc");
+    await click(".practice-more summary");
+    const amountChoice = value => `.preference-option:has([name="amount"][value="${value}"])`;
+    await mouseDragSegment(amountChoice("10"), amountChoice("custom"));
+    await exist(`${amountChoice("custom")}:has(:checked)`);
+    await mouseDragSegment(amountChoice("custom"), amountChoice("10"));
+    await click('.preset-custom');
+    await mouseDragSegment('[data-m="custom-tab"][data-value="standard"]', '[data-m="custom-tab"][data-value="power"]');
+    await exist('dialog[open] [name="baseMode"]');
+    await click('dialog[open] [data-close-modal]');
+    await page("one-table");
+    const tableMode = value => `[data-m="table-mode"][data-value="${value}"]`;
+    await mouseDragSegment(tableMode("random"), tableMode("custom"));
+    await exist('[data-table-source="0"]');
+    await mouseDragSegment(tableMode("custom"), tableMode("random"));
+    await exist(`${tableMode("random")}[aria-pressed="true"]`);
+    console.log("通过 · 鼠标拖动设置、错题筛选、题量、自定义运算弹层和一表通模式，iPad 触摸拖动阅读字号");
     await page("stats");
     const overviewGlass = ".stats-overview .workspace-glisse-surface";
     await exist(overviewGlass);
@@ -1359,7 +1454,7 @@ try {
   await call("Page.reload", { ignoreCache: false });
   await until(async () => (await contents("h1")) === "本次练习结果", "刷新后恢复结果");
   assert.equal(await fitsViewport('[data-m="repeat-result"]'), true);
-  await click('[data-m="filter-result"][data-value="wrong"]');
+  await mouseDragSegment('[data-m="filter-result"][data-value="all"]', '[data-m="filter-result"][data-value="wrong"]');
   assert.equal(await js('document.querySelectorAll(".review-card").length'), 1);
   assert.match(await contents(".review-card"), /回答错误/);
   assert.equal(await fitsViewport('[data-m="repeat-result"]'), true);
