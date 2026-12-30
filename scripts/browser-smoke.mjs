@@ -368,6 +368,22 @@ try {
     const fill = getComputedStyle(${q(selector)}).backgroundColor;
     return fill.startsWith("rgba(") ? Number(fill.slice(5, -1).split(",").at(-1)) : 1;
   })()`);
+  const glassTextContrast = async (text, ...layers) => {
+    const [ink, backgrounds] = await js(`[
+      getComputedStyle(${q(text)}).color,
+      ${JSON.stringify(layers)}.map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor)
+    ]`);
+    const channels = color => color.match(/[\d.]+/g).map(Number);
+    const tone = values => luminance("#" + values.map(value => Math.round(value).toString(16).padStart(2, "0")).join(""));
+    const foreground = tone(channels(ink));
+    return Math.min(...[0, 255].map(shade => {
+      const background = tone(backgrounds.reduce((base, color) => {
+        const [r, g, b, alpha = 1] = channels(color);
+        return [r, g, b].map((value, index) => value * alpha + base[index] * (1 - alpha));
+      }, [shade, shade, shade]));
+      return (Math.max(background, foreground) + .05) / (Math.min(background, foreground) + .05);
+    }));
+  };
   assert.match((await glassStyles(".nav"))[0], /blur\(24px\)/);
   assert.match((await glassStyles(".nav"))[1], /radial-gradient/);
   assert.deepEqual(await glassStyles(".quick-card"), ["none", "none"]);
@@ -391,6 +407,10 @@ try {
       { name, value: name === "prefers-contrast" ? "more" : "reduce" }] });
     assert.deepEqual(await glassStyles(".nav"), ["none", "none"], name);
     assert.deepEqual(await glassStyles("#analysis-drawer"), ["none", "none"], name);
+    assert.equal(await lensAlpha("#analysis-drawer"), 1, name);
+    assert.equal(await js('getComputedStyle(document.querySelector("#analysis-drawer")).borderTopWidth'),
+      name === "prefers-contrast" ? "1px" : "0px");
+    assert.equal(await lensAlpha("#analysis-drawer .drawer-option"), 1, name);
     assert.equal(await js('getComputedStyle(document.querySelector(".nav-optics")).display'), "none", name);
     await js('document.querySelector(".nav").dataset.dragging = ""');
     assert.equal(await lensAlpha(), 1, name);
@@ -544,6 +564,12 @@ try {
     const link = document.querySelector('.nav a[href="#' + ${JSON.stringify(hash)} + '"]');
     return [link, link.querySelector(".icon")].map(el => getComputedStyle(el).color);
   })()`);
+  const checkClearNavLens = async () => {
+    assert.equal(await lensAlpha(), 0);
+    assert.equal((await glassStyles(".nav-selection"))[1], "none");
+    const shadow = await js('getComputedStyle(document.querySelector(".nav-selection")).boxShadow');
+    assert.equal(shadow.match(/inset/g)?.length, 2, "只保留贴边的光影");
+  };
   const selectedNavColors = await navColors("home");
   const idleNavColors = await navColors("stats");
   await until(async () => await lensAlpha() > .1 && await lensAlpha() < .3, "深色底栏滑块静止时保持半透明");
@@ -553,7 +579,7 @@ try {
   const lightStart = await fingerLightX();
   await touchNav("touchMove", "stats");
   await exist(".nav[data-dragging]");
-  await until(async () => await lensAlpha() < .05, "深色底栏拖动时可透过滑块");
+  await checkClearNavLens();
   await exist('.nav a[href="#stats"][data-drag-target]');
   assert.deepEqual(await navColors("stats"), selectedNavColors, "拖过学习统计时图标和标签立刻变蓝");
   assert.deepEqual(await navColors("home"), idleNavColors, "原页的图标和标签在拖动时恢复中性色");
@@ -589,7 +615,8 @@ try {
   await until(async () => await lensAlpha() > .2 && await lensAlpha() < .3, "浅色底栏滑块静止时保持半透明");
   await touchNav("touchStart", "settings");
   await touchNav("touchMove", "stats");
-  await until(async () => await lensAlpha() < .05, "浅色底栏拖动时可透过滑块");
+  await exist(".nav[data-dragging]");
+  await checkClearNavLens();
   await touchNav("touchCancel");
   await until(async () => await lensAlpha() > .2 && await lensAlpha() < .3, "松手后恢复静止质感");
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
@@ -926,8 +953,13 @@ try {
   await js(`${q(drawerTrigger)}.focus()`);
   await pressKey("Enter", "Enter", 13, "\r");
   await exist(drawer);
-  await checkFocusRing(`${drawer} [data-close-drawer]`, "2px");
+  await checkFocusRing(`${drawer} [data-close-drawer]`, "-2px");
+  assert.equal(await js(`getComputedStyle(${q(drawer)}).borderTopWidth`), "0px");
+  assert.doesNotMatch(await js(`getComputedStyle(${q(drawer)}).boxShadow`), /inset/);
+  assert.equal((await box(`${drawer} [data-close-drawer]`)).height, 44);
   assert.match((await glassStyles(drawer))[0], /blur\(24px\)/);
+  assert.ok(await lensAlpha(drawer) < .9);
+  assert.ok(await glassTextContrast(`${drawer} small`, drawer, `${drawer} .drawer-option`) >= 4.5);
   await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await drawerClosed();
@@ -940,6 +972,8 @@ try {
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await click(drawerTrigger);
   await exist(drawer);
+  assert.ok(await lensAlpha(drawer) < .9);
+  assert.ok(await glassTextContrast(`${drawer} small`, drawer, `${drawer} .drawer-option`) >= 4.5);
   if (process.env.XINGCE_DRAWER_SCREENSHOT) {
     await js(`Promise.allSettled(${q(drawer)}.getAnimations().map(animation => animation.finished))`);
     const snap = await call("Page.captureScreenshot", { format: "png" });
@@ -1525,9 +1559,20 @@ try {
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await tap(practicalType);
   await exist(typeDialog);
+  assert.equal(await js(`getComputedStyle(${q(typeDialog)}).borderTopWidth`), "0px");
   assert.equal(await js('document.querySelectorAll(".type-option").length'), 8);
   assert.equal(await contents('.type-option[aria-pressed="true"]'), "随机");
   await exist('.type-option[aria-pressed="true"] .i-check');
+  for (const scheme of ["light", "dark"]) {
+    await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    assert.ok(await lensAlpha(typeDialog) < .9, scheme);
+    for (const selected of ["true", "false"]) {
+      const option = `.type-option[aria-pressed="${selected}"]`;
+      const contrast = await glassTextContrast(option, typeDialog, ".type-menu", option);
+      assert.ok(contrast >= 4.5, `${scheme} ${option} 对比度 ${contrast.toFixed(2)}`);
+      assert.ok((await box(option)).height >= 44);
+    }
+  }
   await js('document.querySelector(".type-dialog").getAnimations().forEach(animation => animation.finish())');
   await tap('.type-option[data-value="average"]');
   await until(async () => await contents(practicalType) === "平均数增长率", "触控选择题型");
