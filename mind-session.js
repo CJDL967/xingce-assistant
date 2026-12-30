@@ -4,14 +4,21 @@ export const mindReviewLimit = 10000;
 
 export function validMindReview(rows) {
   const text = value => typeof value === "string" && value.length <= 512;
-  const figures = value => value === undefined || Array.isArray(value) && value.length <= 2 &&
-    value.every(cells => Array.isArray(cells) && [9, 16, 25, 36].includes(cells.length) &&
-      cells.every(cell => cell === 0 || cell === 1));
+  const figure = cells => Array.isArray(cells) && [9, 16, 25, 36].includes(cells.length) &&
+    cells.every(cell => cell === 0 || cell === 1);
+  const figures = value => value === undefined || Array.isArray(value) && value.length <= 2 && value.every(figure);
+  const choices = value => value === undefined || Array.isArray(value) && value.length <= 16 &&
+    value.every(choice => choice && text(choice.label) && (choice.figure === undefined || figure(choice.figure)));
+  const coordinate = value => Number.isInteger(value) && value >= 0 && value < 6;
+  const cube = value => value === undefined || Array.isArray(value) && value.length === 6 &&
+    value.every(tile => tile && typeof tile.label === "string" && /^[A-F]$/.test(tile.label) &&
+      coordinate(tile.row) && coordinate(tile.col));
   return Array.isArray(rows) && rows.length <= mindReviewLimit && rows.every(row => row &&
     text(row.prompt) && text(row.answer) && text(row.expected) &&
     Number.isSafeInteger(row.elapsed) && row.elapsed >= 0 &&
     ["right", "wrong", "skipped"].includes(row.outcome) &&
-    figures(row.questionFigures) && figures(row.answerFigures) && figures(row.expectedFigures));
+    figures(row.questionFigures) && figures(row.answerFigures) && figures(row.expectedFigures) &&
+    choices(row.choices) && cube(row.cubeTiles));
 }
 
 export function mindCheckpoint(state, now) {

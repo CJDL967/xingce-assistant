@@ -662,6 +662,7 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
     assert.equal(await js('document.activeElement.matches(".rotation-sheet h2")'), true);
     const replayButton = await box(`${sheet} ${mind("rotation-replay")}`);
     const closeButton = await box(`${sheet} ${mind("close")}`);
+    assert.ok(replayButton.width >= 44 && replayButton.height >= 44);
     assert.deepEqual([replayButton.width, replayButton.height, replayButton.y],
       [closeButton.width, closeButton.height, closeButton.y]);
     await click(`${sheet} ${mind("rotation-replay")}`);
@@ -805,9 +806,21 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   assert.equal((await read(".rotation-review-list li")).length, 7);
   await until(async () => (await history()).some(item => item.mode === "level9" && item.rotationReview?.length === 8),
     "限时混合离线保存逐题摘要");
+  const mixedEntry = (await history()).find(item => item.mode === "level9" && item.rotationReview?.length === 8);
+  assert.equal(mixedEntry.review.length, 8);
+  assert.ok(mixedEntry.review.every(row => row.expected !== "未出题" &&
+    (row.questionFigures?.length || row.choices?.length || row.cubeTiles?.length)));
+  assert.deepEqual(mixedEntry.review.slice(2).map(row => [row.outcome, row.elapsed]), Array.from({ length: 6 }, () => ["skipped", 0]));
+  await js(`import("./activities.js").then(module => module.storeActivities([${JSON.stringify({
+    ...mixedEntry, id: "legacy-rotation-review", at: 1,
+    review: [mixedEntry.review[0], { prompt: "多组配对", answer: "未作答", expected: "未出题", elapsed: 0, outcome: "skipped" }],
+  })}]))`);
   await click(mind("again"));
   await js("window.originalRotationNow = Date.now; Date.now = () => window.originalRotationNow() + 121000");
   await textMatch(".feedback", /时间到/, "倒计时到期自动交卷");
+  await until(async () => (await history()).some(item => item.game === "rotate" && item.mode === "level9" && item.id !== mixedEntry.id &&
+    item.id !== "legacy-rotation-review" && item.review?.length === 8 && item.review.every(row => row.expected !== "未出题")),
+  "超时后保存全部未作答题目");
   await js("Date.now = window.originalRotationNow");
   await thawRandom();
   console.log("通过 · 图形旋转九档、小屏完整操作、底部动画解析、拼图撤回、限时交卷与离线复盘");
@@ -815,7 +828,29 @@ export async function checkCognition({ js, call, click, contents, exist, page, u
   await until(async () => (await history()).filter(item => item.game === "flash" && item.mode.startsWith("level")).length === 3,
     "离线保存新版闪电心算成绩");
   await page("mind-history");
+  await call("Page.reload", { ignoreCache: false });
   await textMatch(".history-list, main", /闪电心算/, "新版成绩可在历史查看");
+  const mixedReview = `[data-mind-review="${mixedEntry.id}"]`;
+  await click(`${mixedReview} summary`);
+  await exist(`${mixedReview} .mind-review-list li`);
+  assert.equal((await read(`${mixedReview} .mind-review-list > li`)).length, 1);
+  assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);
+  await click(`${mixedReview} [data-review-step="1"]`);
+  assert.equal(await js(`document.querySelector('${mixedReview} .mind-review-list > li').value`), 2);
+  await click(`${mixedReview} [data-review-step="-1"]`);
+  assert.equal(await js(`document.querySelector('${mixedReview} .mind-review-list > li').value`), 1);
+  await js(`(() => {
+    const picker = document.querySelector('${mixedReview} select');
+    picker.value = "7";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await textMatch(`${mixedReview} .mind-review-list`, /你的作答[\s\S]*未作答[\s\S]*正确答案/, "离线重开可查看未答的第八题");
+  assert.equal(await js(`document.querySelector('${mixedReview} .mind-review-list > li').value`), 8);
+  assert.equal((await read(`${mixedReview} .mind-review-list > li`)).length, 1);
+  assert.equal((await read(".rotation-history")).length, 0);
+  await click('[data-mind-review="legacy-rotation-review"] summary');
+  await textMatch('[data-mind-review="legacy-rotation-review"]', /1 题未保存题面/, "旧记录集中提示缺失题面");
+  assert.doesNotMatch(await contents('[data-mind-review="legacy-rotation-review"]'), /未出题/);
   console.log("通过 · 9×9 数独操作、闪电心算三类十屏流程、瞬间记忆七档、斯特鲁普九档入口及配对、图形旋转大图分解五题、多组匹配 8 组和离线成绩");
 
   for (const metrics of [{ width: 1440, height: 900, mobile: false },

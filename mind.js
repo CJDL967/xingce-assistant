@@ -220,8 +220,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       flash: () => state.level ? flashLevelQuestion(state.mode) : mentalQuestion(undefined, settings.length),
       span: () => spanQuestion(undefined, settings.digits, state.mode === "reverse"),
       stroop: () => state.level && state.mode !== "standard" ? stroopLevelQuestion(state.mode) : stroopQuestion(undefined, settings.colors),
-      rotate: () => state.level ? rotationLevelQuestion(state.mixed?.modes[state.progress] ?? state.mode, undefined, Boolean(state.mixed)) :
-        rotationQuestion(undefined, settings.angle),
+      rotate: () => state.mixed ? mixedQuestion(state, state.progress) : state.level ?
+        rotationLevelQuestion(state.mode) : rotationQuestion(undefined, settings.angle),
     };
     state.question = generators[state.game]();
     if (state.game === "rotate") {
@@ -242,6 +242,12 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       state.flashAt = performance.now();
       state.flashAnswer = "";
     }
+  }
+
+  function mixedQuestion(state, index) {
+    const { mixed } = state;
+    mixed.questions ??= [];
+    return mixed.questions[index] ??= rotationLevelQuestion(mixed.modes[index], undefined, true);
   }
 
   function deal(state) {
@@ -303,7 +309,8 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       if (game === "rotate" && mode === "level9" && level) {
         const modes = mixRotationModes();
         state.total = modes.length;
-        state.mixed = { modes, deadline: Date.now() + rotationMixedSeconds * 1000, review: [], filter: "all", sort: "order" };
+        const questions = modes.map(mode => rotationLevelQuestion(mode, undefined, true));
+        state.mixed = { modes, questions, deadline: Date.now() + rotationMixedSeconds * 1000, review: [], filter: "all", sort: "order" };
       }
       if (game === "rotate" && mode === "level7" && level) state.total = 3;
       state.streak = 0;
@@ -329,8 +336,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     state.reviewAt = now;
   }
 
-  function reviewAnswer(s, value, correct, elapsed) {
-    const q = s.question;
+  function reviewAnswer(s, value, correct, elapsed, q = s.question) {
     const outcome = value === undefined ? "skipped" : correct ? "right" : "wrong";
     const binary = (value, yes, no) => value === "yes" || value === true ? yes : no;
     const cell = (cells, index) => `第 ${Number(index) + 1} 格${cells[index] ? `（${typeof cells[index] === "string" ? cells[index] : inkColors[cells[index].ink]}）` : ""}`;
@@ -360,6 +366,9 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       figures = { questionFigures: [q.shape, q.other] };
     } else if (q.matching) {
       prompt = "找出所有可以旋转重合的图形对";
+      const selections = q === s.question ? s.match?.selections : undefined;
+      answer = selections?.length ? selections.join("、") : undefined;
+      figures = { choices: q.cards.map(({ shape }, index) => ({ label: `第 ${index + 1} 张`, figure: shape })) };
       expected = q.cards.flatMap((card, index, cards) =>
         cards.findIndex(item => item.pair === card.pair) === index ?
           [`${index + 1} ↔ ${cards.findIndex((item, i) => i !== index && item.pair === card.pair) + 1}`] : []).join("、");
@@ -369,15 +378,18 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       const describe = (index, option) => typeof option === "string" ? `${choiceLabels[index]} · ${option}` : choiceLabels[index];
       prompt = q.prompt ?? (q.mirror ? "如何使图形重合？" : q.decomposition ? "找出不属于大图的区块" :
         q.turns ? `依次旋转 ${q.turns.join("° → ")}°` : `顺时针旋转 ${q.angle}°`);
-      if (q.cube) prompt += ` · ${q.tiles.map(tile => `${tile.label}（${tile.row + 1}, ${tile.col + 1}）`).join("、")}`;
       answer = describe(Number(value), selected); expected = describe(correctIndex, q.options?.[correctIndex]);
       figures = {
         ...(q.shape ? { questionFigures: q.target ? [q.shape, q.target] : [q.shape] } : {}),
+        ...(q.cube ? { cubeTiles: q.tiles } : {}),
+        ...(q.options ? { choices: q.options.map((option, index) => ({
+          label: describe(index, option), ...(Array.isArray(option) ? { figure: option } : {}),
+        })) } : {}),
         ...(Array.isArray(selected) ? { answerFigures: [selected] } : {}),
         ...(Array.isArray(q.answer) ? { expectedFigures: [q.answer] } : {}),
       };
     }
-    recordReview(s, prompt, value === undefined ? "未作答" : answer, expected, outcome, figures, elapsed);
+    recordReview(s, prompt, value === undefined && !q.matching ? "未作答" : answer ?? "未作答", expected, outcome, figures, elapsed);
   }
 
   function recordSudoku(state, outcome) {
@@ -635,7 +647,10 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     const source = cards[previous].shape;
     const target = cards[index].shape;
     const correctIndex = cards.findIndex((card, i) => i !== previous && card.pair === cards[previous].pair);
-    recordReview(s, `匹配第 ${previous + 1} 张图形卡`, `第 ${index + 1} 张`, `第 ${correctIndex + 1} 张`,
+    if (s.mixed) {
+      (match.selections ??= []).push(`${previous + 1} ↔ ${index + 1}`);
+      if (match.selections.length > 24) match.selections.shift();
+    } else recordReview(s, `匹配第 ${previous + 1} 张图形卡`, `第 ${index + 1} 张`, `第 ${correctIndex + 1} 张`,
       index === correctIndex ? "right" : "wrong",
       { questionFigures: [source], answerFigures: [target], expectedFigures: [cards[correctIndex].shape] });
     const replay = compareRotation(source, target);
@@ -651,7 +666,9 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
       if (!s.mixed) s.score++;
       if (match.matched.size === cards.length) {
         if (s.mixed) {
-          commitQuiz(s, match.tries === cards.length / 2);
+          const correct = match.tries === cards.length / 2;
+          reviewAnswer(s, true, correct);
+          commitQuiz(s, correct);
           render();
           return;
         }
@@ -834,7 +851,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     }
     for (let index = s.progress; index < s.total; index++) {
       mixed.review.push({ mode: mixed.modes[index], outcome: "skipped", elapsed: 0 });
-      recordReview(s, mindLevel("rotate", mixed.modes[index]).detail, "未作答", "未出题", "skipped", {}, 0);
+      reviewAnswer(s, undefined, false, 0, mixedQuestion(s, index));
     }
     s.progress = s.total;
     mixed.expired = expired;
@@ -847,18 +864,18 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     return true;
   }
 
-  function rotationReviewView({ review, filter, sort }, controls = true) {
-    const statuses = { right: "答对", wrong: "答错", skipped: "跳过" };
+  function rotationReviewView({ review, filter, sort }) {
+    const statuses = { right: "答对", wrong: "答错", skipped: "未完成" };
     const rows = review.map((item, index) => ({ ...item, index }))
       .filter(item => filter === "all" || item.outcome === filter);
     if (sort === "time") rows.sort((a, b) => b.elapsed - a.elapsed);
-    return `<div class="rotation-result-review">${controls ? `<div class="rotation-review-tools">
+    return `<div class="rotation-result-review"><div class="rotation-review-tools">
       <label class="field"><span>查看</span><select data-rotation-filter>
-      ${Object.entries({ all: "全部", wrong: "错题", skipped: "跳过" }).map(([key, name]) =>
+      ${Object.entries({ all: "全部", wrong: "错题", skipped: "未完成" }).map(([key, name]) =>
         `<option value="${key}" ${key === filter ? "selected" : ""}>${name}</option>`).join("")}</select></label>
       <label class="field"><span>排序</span><select data-rotation-sort>
       <option value="order">按题号</option><option value="time" ${sort === "time" ? "selected" : ""}>耗时从长到短</option>
-      </select></label></div>` : ""}
+      </select></label></div>
       ${rows.length ? `<ul class="rotation-review-list">${rows.map(item =>
         `<li><span>第 ${item.index + 1} 题 · ${mindLevel("rotate", item.mode)?.detail ?? "图形旋转"}</span>
         <strong>${statuses[item.outcome] ?? "—"}</strong><span>${time(item.elapsed)}</span></li>`).join("")}</ul>` :
@@ -866,19 +883,22 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
   }
 
   function reviewDetails(entry) {
-    return entry?.review?.length ? `<details class="mind-review" data-mind-review="${escape(entry.id)}">
-      <summary>作答明细 · ${entry.review.length} 条</summary><div class="mind-review-body"></div></details>` : "";
+    return entry?.review?.length || entry?.rotationReview?.length ? `<details class="mind-review" data-mind-review="${escape(entry.id)}">
+      <summary>逐题复盘</summary><div class="mind-review-body"></div></details>` : "";
   }
 
-  function reviewRows(rows) {
+  function reviewRow(row) {
     const figures = values => values?.map(cells => pattern(cells, cells.length === 36)).join("") ?? "";
-    const status = { right: "答对", wrong: "答错", skipped: "跳过" };
-    return `<ol class="mind-review-list">${rows.map(row => `<li>
-      <div class="mind-review-heading"><strong>${escape(row.prompt)}</strong><time>${time(row.elapsed)}</time></div>
+    const status = { right: "答对", wrong: "答错", skipped: "未完成" };
+    return `<ol class="mind-review-list"><li value="${row.number}">
+      <div class="mind-review-heading"><strong>${escape(row.prompt)}</strong>${row.elapsed || row.outcome !== "skipped" ? `<time>${time(row.elapsed)}</time>` : ""}</div>
       ${row.questionFigures ? `<div class="mind-review-figures">${figures(row.questionFigures)}</div>` : ""}
+      ${row.cubeTiles ? cubeView({ tiles: row.cubeTiles }) : ""}
+      ${row.choices ? `<ul class="mind-review-choices" aria-label="题目选项">${row.choices.map(({ label, figure }) =>
+        `<li>${escape(label)}${figure ? pattern(figure) : ""}</li>`).join("")}</ul>` : ""}
       <dl><div><dt>你的作答</dt><dd>${escape(row.answer)}${figures(row.answerFigures)}</dd></div>
       <div><dt>正确答案</dt><dd>${escape(row.expected)}${figures(row.expectedFigures)}</dd></div></dl>
-      <p class="mind-review-outcome" data-outcome="${row.outcome}">${status[row.outcome]}</p></li>`).join("")}</ol>`;
+      <p class="mind-review-outcome" data-outcome="${row.outcome}">${status[row.outcome]}</p></li></ol>`;
   }
 
   view.addEventListener("toggle", event => {
@@ -888,7 +908,38 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
     if (body.hasChildNodes()) return;
     const id = details.dataset.mindReview;
     const entry = active?.resultEntry?.id === id ? active.resultEntry : entries.find(item => item.id === id);
-    if (entry?.review) body.innerHTML = reviewRows(entry.review);
+    if (!entry) return;
+    const rows = (entry.review ?? []).map((row, index) => ({ ...row, number: index + 1 }))
+      .filter(row => entry.game !== "rotate" || row.expected !== "未出题");
+    const missing = (entry.review?.length || entry.rotationReview?.length || 0) - rows.length;
+    if (missing) body.insertAdjacentHTML("beforeend", `<p class="mind-review-note muted">这组旧记录中有 ${missing} 题未保存题面。</p>`);
+    if (!rows.length) return;
+    body.insertAdjacentHTML("beforeend", `${rows.length > 1 ? `<div class="mind-review-controls">
+      <button class="secondary" type="button" data-review-step="-1">上一题</button>
+      <label class="field"><select aria-label="选择复盘题目">${rows.map((row, index) =>
+        `<option value="${index}">第 ${row.number} 题</option>`).join("")}</select></label>
+      <button class="secondary" type="button" data-review-step="1">下一题</button>
+    </div>` : ""}<div class="mind-review-question" aria-live="polite"></div>`);
+    const picker = body.querySelector("select");
+    const previous = body.querySelector('[data-review-step="-1"]');
+    const next = body.querySelector('[data-review-step="1"]');
+    const question = body.querySelector(".mind-review-question");
+    const showQuestion = () => {
+      const index = Number(picker?.value ?? 0);
+      question.innerHTML = reviewRow(rows[index]);
+      if (picker) {
+        previous.setAttribute("aria-disabled", String(index === 0));
+        next.setAttribute("aria-disabled", String(index === rows.length - 1));
+      }
+    };
+    picker?.addEventListener("change", showQuestion);
+    body.addEventListener("click", event => {
+      const button = event.target.closest("[data-review-step]");
+      if (!button || button.getAttribute("aria-disabled") === "true") return;
+      picker.selectedIndex += Number(button.dataset.reviewStep);
+      showQuestion();
+    });
+    showQuestion();
   }, true);
 
   function quizView(state) {
@@ -1054,12 +1105,11 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         <div><h2>${mindNames[item.game]}</h2>
         <p>${prettyDate.format(item.at)}${modeLabel(item.game, item.mode, item.settings) ? ` · ${modeLabel(item.game, item.mode, item.settings)}` : ""}</p>
         ${item.settings && customDetails(item.game, item.settings) ? `<p class="muted">${customDetails(item.game, item.settings)}</p>` : ""}
-        ${item.rotationReview ? `<details class="rotation-history"><summary>逐题复盘</summary>${rotationReviewView({ review: item.rotationReview, filter: "all", sort: "order" }, false)}</details>` : ""}
-        ${reviewDetails(item)}
         ${item.game === "nback" ? `<p>答对 ${item.score} · 误判 ${item.wrong} · 漏答 ${item.missed}</p>` : ""}</div>
         <span class="history-score"><strong>${item.total ? `${item.score}/${item.total}` : `${item.score} 分`}</strong>${time(item.elapsed)}</span>
         ${managingHistory ? "" : btn("history-delete", "删除", "quiet mind-history-remove",
-          `data-value="${escape(item.id)}" aria-label="删除 ${mindNames[item.game]} ${prettyDate.format(item.at)} 的记录"`)}</article>`).join("") :
+          `data-value="${escape(item.id)}" aria-label="删除 ${mindNames[item.game]} ${prettyDate.format(item.at)} 的记录"`)}
+        ${managingHistory ? "" : reviewDetails(item)}</article>`).join("") :
         hasLoaded ? emptyState("book", "暂无训练记录", filter ? "所选项目还没有训练成绩。" : "完成一次训练后，可以在这里查看成绩。",
           '<a class="secondary" href="#thinking">选择训练</a>') : '<p role="status" class="muted">正在读取训练记录…</p>'}</section>`;
   }
@@ -1578,7 +1628,7 @@ export function createMind({ view, escape, time, icon, panelSymbol, heading, emp
         }
         break;
       case "rotation-submit":
-        show("交卷？", "<p>未完成的题会记为跳过。</p>", btn("rotation-confirm", "交卷", "primary") + btn("close", "继续答题"));
+        show("交卷？", "<p>交卷后可回看所有题目和答案，包括未完成的题。</p>", btn("rotation-confirm", "交卷", "primary") + btn("close", "继续答题"));
         break;
       case "rotation-confirm": if (!expireRotation(s)) finishRotationMixed(s, false); break;
       case "rotation-pair": selectRotationCard(s, Number(index)); break;

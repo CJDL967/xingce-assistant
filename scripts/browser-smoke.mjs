@@ -158,6 +158,15 @@ try {
     await call("Input.dispatchKeyEvent", { type: "keyDown", ...info, text });
     await call("Input.dispatchKeyEvent", { type: "keyUp", ...info });
   };
+  const checkFocusRing = async (selector, offset, focus = ":focus-visible") => {
+    const ring = await js(`(() => {
+      const control = ${q(selector)};
+      const { outlineColor, outlineWidth, outlineStyle, outlineOffset } = getComputedStyle(control);
+      return [control.matches(${JSON.stringify(focus)}), outlineColor, outlineWidth, outlineStyle, outlineOffset];
+    })()`);
+    const dark = await js('matchMedia("(prefers-color-scheme: dark)").matches');
+    assert.deepEqual(ring, [true, dark ? "rgb(163, 163, 173)" : "rgb(115, 115, 124)", "2px", "solid", offset], selector);
+  };
   const change = (selector, value) => js(`(() => {
     const el = ${q(selector)};
     const value = ${JSON.stringify(value)};
@@ -197,6 +206,28 @@ try {
     const { x, y, width, height } = ${q(selector)}.getBoundingClientRect();
     return { x, y, width, height };
   })()`);
+  const checkDialogButtons = async (selector) => {
+    const buttons = await js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(button => {
+      const { x, y, width, height, right, bottom } = button.getBoundingClientRect();
+      return { x, y, width, height, right, bottom };
+    })`);
+    assert.equal(buttons.length, 2);
+    for (const button of buttons) {
+      assert.ok(button.width >= 44 && button.height >= 44);
+      assert.ok(button.x >= 0 && button.right <= await js("innerWidth"));
+      assert.ok(button.y >= 0 && button.bottom <= await js("innerHeight"));
+    }
+    const [first, second] = buttons;
+    assert.deepEqual([first.width, first.height, first.y], [second.width, second.height, second.y], selector);
+  };
+  const touchSegment = async (type, selector, offsetY = 0) => {
+    const touchPoints = [];
+    if (selector) {
+      const { x, y, width, height } = await box(selector);
+      touchPoints.push({ x: x + width / 2, y: y + height / 2 + offsetY });
+    }
+    await call("Input.dispatchTouchEvent", { type, touchPoints });
+  };
   const alignedRows = async (selector, pairs) => {
     await exist(selector);
     const cards = await js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(el => {
@@ -333,6 +364,10 @@ try {
     const style = getComputedStyle(${q(selector)});
     return [style.backdropFilter, style.backgroundImage];
   })()`);
+  const lensAlpha = (selector = ".nav-selection") => js(`(() => {
+    const fill = getComputedStyle(${q(selector)}).backgroundColor;
+    return fill.startsWith("rgba(") ? Number(fill.slice(5, -1).split(",").at(-1)) : 1;
+  })()`);
   assert.match((await glassStyles(".nav"))[0], /blur\(24px\)/);
   assert.match((await glassStyles(".nav"))[1], /radial-gradient/);
   assert.deepEqual(await glassStyles(".quick-card"), ["none", "none"]);
@@ -357,6 +392,9 @@ try {
     assert.deepEqual(await glassStyles(".nav"), ["none", "none"], name);
     assert.deepEqual(await glassStyles("#analysis-drawer"), ["none", "none"], name);
     assert.equal(await js('getComputedStyle(document.querySelector(".nav-optics")).display'), "none", name);
+    await js('document.querySelector(".nav").dataset.dragging = ""');
+    assert.equal(await lensAlpha(), 1, name);
+    await js('delete document.querySelector(".nav").dataset.dragging');
     assert.equal(await js('getComputedStyle(document.querySelector(".hero-art")).display'), "none", name);
   }
   await call("Emulation.setEmulatedMedia", { features: [
@@ -436,14 +474,14 @@ try {
     await click('.nav [href="#stats"]');
     await exist('.nav [href="#stats"][aria-current="page"]');
     assert.equal(await js(`(() => {
-      const [pill] = document.querySelector(".nav-selection").getAnimations();
+      const pill = document.querySelector(".nav-selection").getAnimations().find(animation => !animation.transitionProperty);
       const [page] = document.querySelector("#view").getAnimations();
       return !!pill && !!page && pill.startTime === page.startTime &&
         pill.effect.getTiming().duration === page.effect.getTiming().duration;
     })()`), true, "导航滑块和页面共用动画起点和时长");
     if (axis === "x") {
       assert.equal(await js(`(() => {
-        const [animation] = document.querySelector(".nav-selection").getAnimations();
+        const animation = document.querySelector(".nav-selection").getAnimations().find(item => !item.transitionProperty);
         const scales = animation.effect.getKeyframes().map(frame => new DOMMatrixReadOnly(frame.transform).a);
         return scales[0] === 1 && scales[1] > 1.05 && scales[2] < 1 && scales.at(-1) === 1;
       })()`), true, "手机胶囊移动时轻微拉伸，落点收回原尺寸");
@@ -469,7 +507,7 @@ try {
             running: view.getAnimations().length === 1 };
         }, { once: true, capture: true });
         window.addEventListener("hashchange", () => {
-          const [slider] = pill.getAnimations();
+          const slider = pill.getAnimations().find(animation => !animation.transitionProperty);
           const motions = view.getAnimations();
           const firstFrame = motions[0].effect.getKeyframes()[0];
           const { left, width } = pill.getBoundingClientRect();
@@ -508,12 +546,14 @@ try {
   })()`);
   const selectedNavColors = await navColors("home");
   const idleNavColors = await navColors("stats");
+  await until(async () => await lensAlpha() > .1 && await lensAlpha() < .3, "深色底栏滑块静止时保持半透明");
   await touchNav("touchStart", "home");
   const fingerLightX = () => js('parseFloat(document.querySelector(".nav-optics").style.getPropertyValue("--light-x"))');
   await exist(".nav-optics[data-lit]");
   const lightStart = await fingerLightX();
   await touchNav("touchMove", "stats");
   await exist(".nav[data-dragging]");
+  await until(async () => await lensAlpha() < .05, "深色底栏拖动时可透过滑块");
   await exist('.nav a[href="#stats"][data-drag-target]');
   assert.deepEqual(await navColors("stats"), selectedNavColors, "拖过学习统计时图标和标签立刻变蓝");
   assert.deepEqual(await navColors("home"), idleNavColors, "原页的图标和标签在拖动时恢复中性色");
@@ -530,7 +570,7 @@ try {
   assert.equal(await js('Boolean(document.querySelector(".nav [data-drag-target]"))'), false);
   assert.deepEqual(await navColors("settings"), selectedNavColors);
   assert.equal(await js(`(() => {
-    const [pill] = document.querySelector(".nav-selection").getAnimations();
+    const pill = document.querySelector(".nav-selection").getAnimations().find(animation => !animation.transitionProperty);
     const [page] = document.querySelector("#view").getAnimations();
     return !!pill && !!page && pill.startTime === page.startTime;
   })()`), true, "手指松开后，页面与滑块在同一帧开始");
@@ -545,6 +585,14 @@ try {
   assert.deepEqual(await navColors("settings"), selectedNavColors);
   assert.deepEqual(await navColors("home"), idleNavColors);
   assert.equal(await js("location.hash"), "#settings");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+  await until(async () => await lensAlpha() > .2 && await lensAlpha() < .3, "浅色底栏滑块静止时保持半透明");
+  await touchNav("touchStart", "settings");
+  await touchNav("touchMove", "stats");
+  await until(async () => await lensAlpha() < .05, "浅色底栏拖动时可透过滑块");
+  await touchNav("touchCancel");
+  await until(async () => await lensAlpha() > .2 && await lensAlpha() < .3, "松手后恢复静止质感");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await touchNav("touchStart", "settings");
   await touchNav("touchMove", "home");
   await touchNav("touchEnd");
@@ -577,10 +625,37 @@ try {
   await tap(handSegment("right"));
   await exist(`${handSegment("right")}[aria-pressed="true"]`);
   await until(() => js('!document.querySelector(".hand-settings .segment-glass-selection")'), "玻璃滑块完成切换");
-  assert.deepEqual((await glassStyles(`${handSegment("right")}`))[1], (await glassStyles(".nav-selection"))[1]);
+  assert.deepEqual((await glassStyles(handSegment("right")))[1], (await glassStyles(".nav-selection"))[1]);
+  assert.ok(await lensAlpha(handSegment("right")) > .1 && await lensAlpha(handSegment("right")) < .3);
   assert.deepEqual(await js(`[...document.querySelectorAll('.hand-settings [data-action="answer-hand"]')].map(el =>
     [el.getAttribute("aria-pressed"), getComputedStyle(el).color])`),
   [["true", "rgb(144, 202, 255)"], ["false", "rgb(245, 245, 247)"], ["false", "rgb(245, 245, 247)"]]);
+  await touchSegment("touchStart", handSegment("right"));
+  await touchSegment("touchMove", handSegment("stacked"));
+  await exist(`${handSegment("stacked")}[data-segment-drag-target]`);
+  assert.ok(await lensAlpha(".hand-settings .segment-glass-selection") < .05);
+  assert.match((await glassStyles(".hand-settings .segment-glass-selection"))[1], /radial-gradient/);
+  assert.equal(await js(`${q(".layout")}.dataset.answerHand`), "right");
+  assert.equal(await js(`getComputedStyle(${q(handSegment("stacked"))}).color`), "rgb(144, 202, 255)");
+  assert.equal(await js(`getComputedStyle(${q(handSegment("right"))}).color`), "rgb(245, 245, 247)");
+  await touchSegment("touchEnd");
+  await exist(`${handSegment("stacked")}[aria-pressed="true"]`);
+  await until(() => js('!document.querySelector(".hand-settings .segment-glass-selection")'), "松手后分段滑块恢复静止质感");
+  assert.ok(await lensAlpha(handSegment("stacked")) > .1 && await lensAlpha(handSegment("stacked")) < .3);
+  await touchSegment("touchStart", handSegment("stacked"));
+  await touchSegment("touchMove", handSegment("left"));
+  await exist(`${handSegment("left")}[data-segment-drag-target]`);
+  await touchSegment("touchCancel");
+  await exist(`${handSegment("stacked")}[aria-pressed="true"]`);
+  assert.equal(await js('Boolean(document.querySelector("[data-segment-drag-target]"))'), false);
+  await tap(handSegment("right"));
+  const readingSegment = value => `.reading-size [data-value="${value}"]`;
+  await touchSegment("touchStart", readingSegment("standard"));
+  await touchSegment("touchMove", readingSegment("extra"));
+  await exist(`${readingSegment("extra")}[data-segment-drag-target]`);
+  await touchSegment("touchEnd");
+  await exist(`${readingSegment("extra")}[aria-pressed="true"]`);
+  await tap(readingSegment("standard"));
   await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 160, y: 415 }] });
   for (const y of [387, 349, 305, 258, 213, 169]) {
     await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 160, y }] });
@@ -637,9 +712,15 @@ try {
     await click('[data-m="preset"][data-value="base"]');
     await click('[data-m="start"]');
     await position("1 / 10");
+    await call("Emulation.setFocusEmulationEnabled", { enabled: true });
     await click('[data-m="tools"]');
+    await exist("dialog[open] .practice-tools button");
+    const toolWidths = await js('[...document.querySelectorAll(".practice-tools button")].map(button => button.offsetWidth)');
+    assert.ok(toolWidths.every(width => width >= 44 && Math.abs(width - toolWidths[0]) <= 1));
     await click('[data-m="native"]');
     assert.equal(await js('document.querySelector(".numeric-answer").inputMode'), "decimal");
+    await checkFocusRing(".numeric-answer", "-2px", ":focus");
+    await call("Emulation.setFocusEmulationEnabled", { enabled: false });
     await change(".numeric-answer", "886");
     await click(".training-toolbar a");
     const fresh = await call("Target.createTarget", { url: url + "#home", background: true });
@@ -708,6 +789,7 @@ try {
     assert.ok((await box('.plan-sheet-tile[data-value="0"]')).width >= 44);
     assert.match(await contents('.plan-sheet-tile[data-value="0"]'), /已跳过.*标记/);
     assert.equal(await contents('.plan-sheet-counts [data-state="skipped"] dd'), "1");
+    await checkDialogButtons(".plan-sheet-footer button");
     assert.equal(await js(`(() => {
       const grid = document.querySelector(".plan-sheet");
       const footer = document.querySelector(".plan-sheet-footer").getBoundingClientRect();
@@ -840,15 +922,19 @@ try {
   const drawerTrigger = '[data-action="analysis-drawer"]';
   const drawer = '#analysis-drawer[open]';
   const drawerClosed = () => until(() => js('!document.querySelector("#analysis-drawer").open'), "资料分析抽屉关闭");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   await js(`${q(drawerTrigger)}.focus()`);
-  await click(drawerTrigger);
+  await pressKey("Enter", "Enter", 13, "\r");
   await exist(drawer);
+  await checkFocusRing(`${drawer} [data-close-drawer]`, "2px");
   assert.match((await glassStyles(drawer))[0], /blur\(24px\)/);
   await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await drawerClosed();
   assert.equal(await js('getComputedStyle(document.querySelector("#analysis-drawer")).display'), "none");
   assert.equal(await js(`document.activeElement === ${q(drawerTrigger)}`), true);
+  await checkFocusRing(drawerTrigger, "2px");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
 
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -947,8 +1033,22 @@ try {
   assert.equal(await contents('[data-m="preset"][aria-pressed="true"]'), "两位数加减");
   assert.equal(await js('document.querySelector(".practice-more").open'), false);
   await click(".practice-more summary");
-  await click('.preference-option:has([name="layout"][value="reverse"])');
+  await call("Emulation.setDeviceMetricsOverride", smallPhone);
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const keyboardOrder = value => `.preference-option:has([name="layout"][value="${value}"])`;
+  const selectedOrder = '.preference-option:has([name="layout"]:checked)';
+  await js(`${q(selectedOrder)}.scrollIntoView({ block: "center", behavior: "instant" })`);
+  const originalOrder = await js(`${q('[name="layout"]:checked')}.value`);
+  await touchSegment("touchStart", selectedOrder);
+  await touchSegment("touchMove", keyboardOrder("reverse"));
+  await exist(`${keyboardOrder("reverse")}[data-segment-drag-target]`);
+  assert.ok(await lensAlpha(".practice-more .segment-glass-selection") < .05);
+  assert.equal(await js(`${q('[name="layout"]:checked')}.value`), originalOrder);
+  await touchSegment("touchEnd");
+  await exist('[name="layout"][value="reverse"]:checked');
   await exist(".practice-more .segment-glass-selection");
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await call("Emulation.setDeviceMetricsOverride", desktop);
   await change('[name="layout"]', "reverse");
   await click('[data-m="export-set"]');
   await click('[data-m="download-set"]');
@@ -1347,6 +1447,8 @@ try {
   const quantityInput = '[name="customAmount"]';
   const quantityDown = '.quantity-step[data-value="down"]';
   const quantityUp = '.quantity-step[data-value="up"]';
+  await js(`${q(quantityInput)}.focus({ preventScroll: true })`);
+  await checkFocusRing(quantityInput, "-2px");
   await change(quantityInput, 100);
   await exist(`${quantityUp}[aria-disabled="true"]`);
   await click(quantityUp);
@@ -1440,12 +1542,15 @@ try {
   await pressKey("Enter", "Enter", 13, "\r");
   await exist(typeDialog);
   assert.equal(await js('document.activeElement.dataset.value'), "average");
+  await checkFocusRing('.type-option[data-value="average"]', "-2px");
+  assert.ok(await lensAlpha('.type-option[aria-pressed="true"]') > .1 && await lensAlpha('.type-option[aria-pressed="true"]') < .3);
   assert.deepEqual(await js(`[...document.querySelectorAll(".type-option")].map(el => {
     const reference = el.getAttribute("aria-pressed") === "true" ? document.querySelector(".nav [aria-current]") : document.body;
     return getComputedStyle(el).color === getComputedStyle(reference).color;
   })`), Array(8).fill(true));
   await pressKey("Escape", "Escape", 27);
   await until(() => js(`!document.querySelector(".type-dialog[open]") && document.activeElement === ${q(practicalType)}`), "取消选题型时恢复焦点");
+  await checkFocusRing(practicalType, "-2px");
   assert.equal(await contents(practicalType), "平均数增长率");
   await pressKey("Enter", "Enter", 13, "\r");
   await exist(typeDialog);
@@ -1496,6 +1601,7 @@ try {
   }
   await exist("dialog[open]");
   assert.match(await contents("dialog"), /点击确定提交答案/);
+  await checkDialogButtons("dialog[open] .action-row button");
   await click('dialog [data-m="close"]');
   assert.equal(await contents('.answer-dock [data-m="next"]'), "提交答案");
   assert.equal(await js('document.querySelectorAll(".answer-dock .answer.correct").length'), 0);

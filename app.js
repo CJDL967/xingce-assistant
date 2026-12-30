@@ -993,48 +993,147 @@ navigation.addEventListener("click", event => {
 }, true);
 
 let segmentFrame;
+let segmentGesture;
+let suppressSegmentClick = false;
 const segmentOptions = ".segmented, .preference-options";
+const segmentItems = "button[aria-pressed], .preference-option";
 const selectedSegment = 'button[aria-pressed="true"], .preference-option:has(:checked)';
+const segmentKey = group => group.getAttribute("aria-label") ?? group.querySelector("input[type=radio]")?.name;
 
-view.addEventListener("click", event => {
+function segmentBounds(group, element) {
+  const origin = group.getBoundingClientRect();
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return { left: left - origin.left - group.clientLeft, top: top - origin.top - group.clientTop, width, height };
+}
+
+function segmentPill(group, { left, top, width, height }) {
+  group.querySelector(".segment-glass-selection")?.remove();
+  const pill = document.createElement("span");
+  pill.className = "segment-glass-selection";
+  pill.setAttribute("aria-hidden", "true");
+  pill.style.width = `${width}px`;
+  pill.style.height = `${height}px`;
+  pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  group.append(pill);
+  return pill;
+}
+
+function slideSegment(group, itemIndex, from, fromFill) {
   if (reduceMotion.matches) return;
-  const option = event.target.closest(".segmented > button[aria-pressed], .preference-option");
-  const group = option?.parentElement;
-  const selected = group?.querySelector(selectedSegment);
-  if (!selected || selected === option || option.disabled) return;
-
-  const groupKey = element => element.getAttribute("aria-label") ?? element.querySelector("input[type=radio]")?.name;
-  const key = groupKey(group);
-  const itemIndex = [...group.querySelectorAll("button[aria-pressed], .preference-option")].indexOf(option);
-  const oldOrigin = group.getBoundingClientRect();
-  const oldPill = (group.querySelector(".segment-glass-selection") ?? selected).getBoundingClientRect();
-  const from = { left: oldPill.left - oldOrigin.left - group.clientLeft,
-    top: oldPill.top - oldOrigin.top - group.clientTop, width: oldPill.width, height: oldPill.height };
+  const key = segmentKey(group);
   const hash = location.hash;
-
   cancelAnimationFrame(segmentFrame);
   segmentFrame = requestAnimationFrame(() => {
     if (hash !== location.hash || reduceMotion.matches) return;
-    const current = group.isConnected ? group : [...view.querySelectorAll(segmentOptions)].find(element => groupKey(element) === key);
-    const target = current?.querySelectorAll("button[aria-pressed], .preference-option")[itemIndex];
+    const current = group.isConnected ? group : [...view.querySelectorAll(segmentOptions)].find(element => segmentKey(element) === key);
+    const target = current?.querySelectorAll(segmentItems)[itemIndex];
     if (!target?.matches(selectedSegment)) return;
-    const { left, top, width, height } = target.getBoundingClientRect();
+    const bounds = segmentBounds(current, target);
+    const { left, top, width, height } = bounds;
     if (!width || !height || !from.width || !from.height) return;
-
-    const origin = current.getBoundingClientRect();
-    const x = left - origin.left - current.clientLeft;
-    const y = top - origin.top - current.clientTop;
-    current.querySelector(".segment-glass-selection")?.remove();
-    const pill = document.createElement("span");
-    pill.className = "segment-glass-selection";
-    pill.setAttribute("aria-hidden", "true");
-    pill.style.width = `${width}px`;
-    pill.style.height = `${height}px`;
-    pill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    current.append(pill);
-    const animation = animateTabElement(pill, selectionFrames(from, x, y, width, height, 0, 0), document.timeline.currentTime);
+    const pill = segmentPill(current, bounds);
+    const frames = selectionFrames(from, left, top, width, height, 0, 0);
+    if (fromFill && !reduceGlass.matches) {
+      frames[0].backgroundColor = fromFill;
+      frames.at(-1).backgroundColor = getComputedStyle(pill).backgroundColor;
+    }
+    const animation = animateTabElement(pill, frames, document.timeline.currentTime);
     animation.onfinish = () => pill.remove();
   });
+}
+
+view.addEventListener("pointerdown", event => {
+  if (!event.isPrimary) return;
+  suppressSegmentClick = false;
+  segmentGesture = undefined;
+  if (event.pointerType !== "touch") return;
+  const option = event.target.closest(segmentItems);
+  const group = option?.parentElement;
+  const selected = group?.matches(segmentOptions) && group.querySelector(selectedSegment);
+  if (selected) segmentGesture = { group, option, selected, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+});
+
+function segmentTargetAt(options, x) {
+  return options.find(option => x <= option.getBoundingClientRect().right) ?? options.at(-1);
+}
+
+view.addEventListener("pointermove", event => {
+  const gesture = segmentGesture;
+  if (event.pointerId !== gesture?.pointer) return;
+  const { group, selected, option } = gesture;
+  if (!group.isConnected) {
+    segmentGesture = undefined;
+    return;
+  }
+  if (!gesture.pill) {
+    const dx = Math.abs(event.clientX - gesture.x);
+    const dy = Math.abs(event.clientY - gesture.y);
+    if (dy >= 10 && dy >= dx) { segmentGesture = undefined; return; }
+    if (dx < 10 || dx <= dy) return;
+    const row = [...group.querySelectorAll(segmentItems)].filter(item => {
+      const bounds = item.getBoundingClientRect();
+      return gesture.y >= bounds.top && gesture.y <= bounds.bottom && !item.matches(":disabled, :has(:disabled)");
+    });
+    if (row.length < 2) { segmentGesture = undefined; return; }
+    cancelAnimationFrame(segmentFrame);
+    gesture.row = row;
+    gesture.bounds = segmentBounds(group, row.includes(selected) ? group.querySelector(".segment-glass-selection") ?? selected : option);
+    gesture.pill = segmentPill(group, gesture.bounds);
+    group.setPointerCapture(event.pointerId);
+    group.dataset.segmentDragging = "";
+    suppressSegmentClick = true;
+  }
+  const { row, bounds, pill } = gesture;
+  const first = row[0].getBoundingClientRect();
+  const last = row.at(-1).getBoundingClientRect();
+  const left = Math.max(first.left, Math.min(last.right - bounds.width, event.clientX - bounds.width / 2));
+  const origin = group.getBoundingClientRect().left + group.clientLeft;
+  pill.style.transform = `translate3d(${left - origin}px, ${bounds.top}px, 0)`;
+  pill.style.setProperty("--segment-light-x", `${event.clientX - left}px`);
+  const target = segmentTargetAt(row, event.clientX);
+  if (target !== gesture.target) {
+    gesture.target?.removeAttribute("data-segment-drag-target");
+    target.setAttribute("data-segment-drag-target", "");
+    gesture.target = target;
+  }
+});
+
+function endSegmentGesture(event, commit = false) {
+  const gesture = segmentGesture;
+  if (event.pointerId !== gesture?.pointer) return;
+  segmentGesture = undefined;
+  const { group, pill, selected, row, target } = gesture;
+  if (!pill || !group.isConnected) return;
+  const from = segmentBounds(group, pill);
+  const fromFill = getComputedStyle(pill).backgroundColor;
+  const choice = commit ? segmentTargetAt(row, event.clientX) : selected;
+  const index = [...group.querySelectorAll(segmentItems)].indexOf(choice);
+  target?.removeAttribute("data-segment-drag-target");
+  delete group.dataset.segmentDragging;
+  pill.remove();
+  if (commit && choice !== selected) (choice.querySelector("input[type=radio]") ?? choice).click();
+  slideSegment(group, index, from, fromFill);
+}
+
+view.addEventListener("pointerup", event => endSegmentGesture(event, true));
+view.addEventListener("pointercancel", endSegmentGesture);
+view.addEventListener("lostpointercapture", event => {
+  if (event.target === segmentGesture?.group) endSegmentGesture(event);
+});
+view.addEventListener("click", event => {
+  if (suppressSegmentClick && event.detail !== 0 && event.target.closest(segmentOptions)) {
+    suppressSegmentClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (reduceMotion.matches) return;
+  const option = event.target.closest(segmentItems);
+  const group = option?.parentElement;
+  const selected = group?.matches(segmentOptions) && group.querySelector(selectedSegment);
+  if (!selected || selected === option || option.disabled) return;
+  const itemIndex = [...group.querySelectorAll(segmentItems)].indexOf(option);
+  slideSegment(group, itemIndex, segmentBounds(group, group.querySelector(".segment-glass-selection") ?? selected));
 }, true);
 
 let mistakeReturn;
@@ -1511,7 +1610,9 @@ reduceMotion.addEventListener("change", () => {
     tabTransition?.cancel();
     clearNavLight();
     cancelAnimationFrame(segmentFrame);
-    view.querySelectorAll(".segment-glass-selection").forEach(pill => pill.remove());
+    view.querySelectorAll(".segment-glass-selection").forEach(pill => {
+      if (!pill.parentElement.hasAttribute("data-segment-dragging")) pill.remove();
+    });
   }
 });
 window.addEventListener("hashchange", event => {

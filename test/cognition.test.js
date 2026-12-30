@@ -337,4 +337,16 @@ test("分解解析标出无法重合的差格，限时混合历史可备份", ()
   assert.equal(validActivity(record), true);
   assert.deepEqual(decodeBackup(serializeBackup([], [record])).activities, [record]);
   assert.equal(validActivity({ ...record, score: 5 }), false);
+  const cube = rotationLevelQuestion("level8", random(2));
+  const detailed = { ...record, review: [
+    { prompt: "找出不属于大图的区块", answer: "未作答", expected: "C", elapsed: 0, outcome: "skipped",
+      questionFigures: [decomposition.shape], expectedFigures: [decomposition.answer],
+      choices: decomposition.options.map((figure, index) => ({ label: String(index + 1), figure })) },
+    { prompt: cube.prompt, answer: "未作答", expected: cube.options[cube.answer], elapsed: 0, outcome: "skipped",
+      cubeTiles: cube.tiles, choices: cube.options.map(label => ({ label })) },
+  ] };
+  assert.equal(validActivity(detailed), true);
+  assert.deepEqual(decodeBackup(serializeBackup([], [detailed])).activities, [detailed]);
+  assert.equal(validActivity({ ...detailed, review: [{ ...detailed.review[1],
+    cubeTiles: cube.tiles.map(tile => ({ ...tile, label: "<" })) }] }), false);
 });
