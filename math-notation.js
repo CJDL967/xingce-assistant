@@ -1,3 +1,5 @@
+import { isCorrect } from "./learning.js";
+
 const operators = { "-": "−", "－": "−", "*": "×", "·": "·", "＋": "+", "＝": "=", "％": "%" };
 const powers = { "²": "2", "³": "3", "⁴": "4" };
 const tokenPattern = /\d+(?:\.\d+)?|[A-Za-z](?:_[A-Za-z0-9]+)?|\p{Script=Han}+|[^\s]/gu;
@@ -21,7 +23,9 @@ export function displayDecimal(value) {
 }
 
 export function displayAnswer(question) {
-  return question.input === "numeric" ? displayDecimal(question.answer) : question.answer;
+  if (question.input !== "numeric") return question.answer;
+  const rounded = displayDecimal(question.answer);
+  return isCorrect(question, rounded.replace("−", "-")) ? rounded : question.answer.replace(/^-/, "−");
 }
 
 export const mathOperator = value => `<mo>${value}</mo>`;

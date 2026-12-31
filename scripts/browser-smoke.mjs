@@ -220,11 +220,11 @@ try {
     const [first, second] = buttons;
     assert.deepEqual([first.width, first.height, first.y], [second.width, second.height, second.y], selector);
   };
-  const touchSegment = async (type, selector, offsetY = 0) => {
+  const touchSegment = async (type, selector, offsetY = 0, offsetX = 0) => {
     const touchPoints = [];
     if (selector) {
       const { x, y, width, height } = await box(selector);
-      touchPoints.push({ x: x + width / 2, y: y + height / 2 + offsetY });
+      touchPoints.push({ x: x + width / 2 + offsetX, y: y + height / 2 + offsetY });
     }
     await call("Input.dispatchTouchEvent", { type, touchPoints });
   };
@@ -580,11 +580,11 @@ try {
   await until(navAligned, "连点结束后底栏对齐最后一个标签");
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await exist(`${glisseLens}[data-rim]`);
-  const touchNav = async (type, hash, offsetY = 0) => {
+  const touchNav = async (type, hash, offsetY = 0, offsetX = 0) => {
     const touchPoints = [];
     if (hash) {
       const { x, y, width, height } = await box(`.nav [href="#${hash}"]`);
-      touchPoints.push({ x: x + width / 2, y: y + height / 2 + offsetY });
+      touchPoints.push({ x: x + width / 2 + offsetX, y: y + height / 2 + offsetY });
     }
     await call("Input.dispatchTouchEvent", { type, touchPoints });
   };
@@ -658,6 +658,23 @@ try {
   await touchNav("touchEnd");
   await exist('.nav [href="#home"][aria-current="page"]');
   await until(navAligned, "从设置拖回训练");
+  const checkGrip = async (move, item, pill) => {
+    const initial = (await box(item)).x;
+    await move("touchStart", -18);
+    for (const offset of [0, 14, 5]) {
+      await move("touchMove", offset);
+      await until(async () => Math.abs((await box(pill))?.x - initial - (18 + offset)) < 1.5, "按住滑块边缘，滑块逐步跟随位移");
+    }
+    await move("touchMove", -31);
+    await until(async () => {
+      const overflow = initial - (await box(pill)).x;
+      return overflow > 2 && overflow < 8;
+    }, "拖过边缘时保持轻微弹性");
+    await move("touchEnd");
+  };
+  await checkGrip((type, offset) => touchNav(type, offset === undefined ? null : "home", 0, offset),
+    '.nav [href="#home"]', ".nav-selection");
+  await until(navAligned, "边缘松手后对齐训练入口");
   for (const hash of ["settings", "stats", "mistakes", "home"]) {
     const link = `.nav [href="#${hash}"]`;
     await tap(link);
@@ -679,6 +696,9 @@ try {
   }
   const handSegment = value => `.hand-settings [data-value="${value}"]`;
   await until(() => js('document.querySelector("#view").getAnimations().length === 0'), "设置页入场完成");
+  await checkGrip((type, offset) => touchSegment(type, offset === undefined ? null : handSegment("right"), 0, offset),
+    handSegment("right"), ".hand-settings .segment-glass-selection");
+  await exist(`${handSegment("right")}[aria-pressed="true"]`);
   await tap(handSegment("left"));
   await exist(".hand-settings .segment-glass-selection");
   await tap(handSegment("stacked"));
@@ -1698,10 +1718,17 @@ try {
       assert.equal(await fitsViewport(".keypad-submit"), true);
       await call("Emulation.setDeviceMetricsOverride", smallPhone);
     }
-    await change(".numeric-answer", "-999");
+    const boundary = await js(`import("./learning.js").then(({ acceptedAnswerRange }) => {
+      const key = Object.keys(localStorage).find(name => name.startsWith("xingce:round-draft:"));
+      const { index, config } = JSON.parse(localStorage.getItem(key)).round;
+      return acceptedAnswerRange(config.questions[index], 3);
+    })`);
+    const guess = i === 1 ? boundary.min : i === 2 ? boundary.max : "-999";
+    await change(".numeric-answer", guess);
     await click('[data-m="numeric-submit"]');
-    assert.match(await contents(".feedback"), /答错了/);
-    assert.match(await contents(".answer-comparison"), /你的答案-999[\s\S]*标准答案[\s\S]*可接受范围[\s\S]*至/);
+    assert.match(await contents(".feedback"), i === 3 ? /答错了/ : /答对了/);
+    assert.match(await contents(".answer-comparison"), /你的答案[\s\S]*标准答案[\s\S]*可接受范围[\s\S]*至/);
+    assert.equal(await contents(".answer-comparison .answer-range dd"), `${boundary.min} 至 ${boundary.max}`);
     assert.match(await contents(".answer-comparison .answer-range dd"), /^−?\d+(?:\.\d{1,3})? 至 −?\d+(?:\.\d{1,3})?$/);
     assert.match(await contents(".answer-comparison > div:nth-child(2) dd"), /^−?\d+(?:\.\d{1,3})?$/);
     assert.equal(await fitsViewport(".keypad-submit"), true);
@@ -1712,13 +1739,13 @@ try {
   assert.equal(await js('document.querySelectorAll(".review-answers .answer-range").length'), 3);
 
   assert.equal(await js('document.querySelectorAll(".review-card .question-chart").length'), 3);
-  assert.match(await contents('[data-review-kind="wrong"]'), /3 题/);
+  assert.match(await contents('[data-review-kind="wrong"]'), /1 题/);
   assert.match(await contents(".review-card"), /基期量[\s\S]*末期量[\s\S]*间隔/);
   await exist(".review-explanation math mroot");
   await page("history/fill");
   await exist(".history-row");
-  assert.match(await contents(".history-row"), /答对 0 \/ 3 题/);
-  console.log("通过 · 一表通练习、填空自定义题量校验与刷新保留、自定义 3 题的进度、结算和历史");
+  assert.match(await contents(".history-row"), /答对 2 \/ 3 题/);
+  console.log("通过 · 一表通、填空自定义题量、两端边界判对和越界判错，结算、复盘和历史一致");
 
   await page("practical");
   const practicalType = '[data-m="practical-types"]';

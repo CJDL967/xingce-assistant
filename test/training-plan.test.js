@@ -29,8 +29,9 @@ test("每日与限时题组覆盖四个模块，题目唯一且每一题可判�
 test("统计按计算题型区分易错与用时偏长，每日优先安排薄弱项", () => {
   const entries = [];
   for (let index = 0; index < 13; index++) {
-    const multiply = calculationQuestion("calc", "times21");
-    const divide = calculationQuestion("calc", "divide31");
+    // The earlier sample must contain three distinct first attempts.
+    const multiply = calculationQuestion("calc", "times21", undefined, () => (index + 0.5) / 90);
+    const divide = calculationQuestion("calc", "divide31", undefined, () => (index + 0.5) / 900);
     entries.push({ id: `m-${index}`, at: index, question: multiply, selected: "0", elapsed: 5000 });
     entries.push({ id: `d-${index}`, at: index, question: divide, selected: divide.answer, elapsed: 35000 });
   }

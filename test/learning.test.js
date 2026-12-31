@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analysisTypes, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, roundedDivision, validateCustom } from "../calculation.js";
+import { analysisTypes, calculationQuestion, defaultCustom, difficultyLabels, makePracticalSet, makeSet, normalizeAnswer, oneTableQuestions, practicalTypes, presets, roundedDivision, validateCustom } from "../calculation.js";
 import { acceptedAnswerRange, isCorrect, memorySchedule, parseBackup, practiceDeletionImpact, practiceHistory, practiceRuns, reviewQueues, serializeBackup, summarize, weekActivity, wrongQuestions } from "../learning.js";
 import { generateQuestion } from "../questions.js";
 
@@ -103,6 +103,16 @@ test("可接受范围与判题共用精确边界，含负数、小数和零", ()
   check({ answer: "-100", tolerance: 5 }, "-105", "-95", "-105.0001", "-94.9999");
   check({ answer: "0.391234", tolerance: 3 }, "0.37949698", "0.40297102", "0.379496979", "0.402971021");
   check({ answer: "0", tolerance: 5 }, "0", "0", "-0.00001", "0.00001");
+  for (const [answer, min, max] of [["0.391234", "0.38", "0.402"], ["-0.391234", "-0.402", "-0.38"],
+    ["0.003448", "0.00337904", "0.00351696"], ["100", "97", "103"]]) {
+    const question = { answer, tolerance: answer === "0.003448" ? 2 : 3 };
+    assert.deepEqual(acceptedAnswerRange(question, 3), { min, max });
+    assert.equal(isCorrect(question, min), true);
+    assert.equal(isCorrect(question, max), true);
+  }
+  assert.equal(isCorrect({ input: "numeric", answer: "5.00" }, "005"), true);
+  assert.equal(isCorrect({ input: "numeric", answer: "5.00" }, "5.0001"), false);
+  assert.equal(isCorrect({ answer: "01" }, "1"), false);
   assert.equal(acceptedAnswerRange({ answer: "100" }), null);
   assert.equal(acceptedAnswerRange({ answer: "无法计算", tolerance: 5 }), null);
 });
@@ -117,8 +127,17 @@ test("填空各题型可成组，年均增长率和年平均量含图表，比�
       if (variable) assert.equal(question.data.chart, true);
       if (["compareGrowth", "compareBase"].includes(key)) assert.deepEqual(question.options, ["大于", "小于"]);
       if (question.input) assert.equal(isCorrect(question, question.answer), true);
+      if (["percent", "fractionLow", "fractionHigh"].includes(key)) {
+        const suggested = question.explanation.match(/≈ (\d+(?:\.\d+)?)/)[1];
+        assert.equal(isCorrect(question, suggested), true);
+      }
     }
   }
+  const samples = [0, 0, 0, 0, 0, 0.9999];
+  const tiny = calculationQuestion("fill", "fractionLow", defaultCustom, () => samples.shift());
+  assert.match(tiny.instruction, /保留 4 位/);
+  assert.match(tiny.explanation, /≈ 0\.0034/);
+  assert.equal(isCorrect(tiny, "0.0034"), true);
 });
 
 test("填空支持自定义 1 至 100 题，保留基础计算的题量边界", () => {

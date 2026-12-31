@@ -33,14 +33,29 @@ function boundText(value) {
   return (value < 0n ? "-" : "") + whole + (fraction ? `.${fraction}` : "");
 }
 
-export function acceptedAnswerRange(question) {
+export function acceptedAnswerRange(question, displayPlaces) {
   const bounds = toleranceBounds(question);
-  return bounds && { min: boundText(bounds.min), max: boundText(bounds.max) };
+  if (!bounds) return null;
+  if (Number.isInteger(displayPlaces) && displayPlaces >= 0 && displayPlaces < decimalPlaces + 2) {
+    // Round inward so every displayed endpoint still passes the exact comparison.
+    const step = 10n ** BigInt(decimalPlaces + 2 - displayPlaces);
+    const lowerRemainder = bounds.min % step;
+    const upperRemainder = bounds.max % step;
+    const min = bounds.min - lowerRemainder + (lowerRemainder > 0n ? step : 0n);
+    const max = bounds.max - upperRemainder - (upperRemainder < 0n ? step : 0n);
+    if (min <= max) return { min: boundText(min), max: boundText(max) };
+  }
+  return { min: boundText(bounds.min), max: boundText(bounds.max) };
 }
 
 export function isCorrect(question, selected) {
   if (selected === null) return false;
-  if (question.tolerance === undefined) return selected === question.answer;
+  if (question.tolerance === undefined) {
+    if (question.input === "numeric" && isDecimal(selected) && isDecimal(question.answer)) {
+      return scaledDecimal(selected) === scaledDecimal(question.answer);
+    }
+    return selected === question.answer;
+  }
   const bounds = toleranceBounds(question);
   if (!bounds || !isDecimal(selected)) return false;
   const guess = scaledDecimal(selected) * 100n;

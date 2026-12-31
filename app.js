@@ -6,7 +6,7 @@ import { createReasoning, reasoningPages } from "./reasoning-ui.js";
 import { createMigration, migrationPages } from "./migration.js";
 import { createTrainingPlan, planPages } from "./training-plan-ui.js";
 import { dailyRecommendation, skillDrill, splitPracticeAttempts } from "./training-plan.js";
-import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "./math-notation.js";
+import { displayAnswer, formatFormula, formatMathText } from "./math-notation.js";
 import { generateQuestion, topics } from "./questions.js";
 import { acceptedAnswerRange, dayKey, decodeBackup, readAttempts, memorySchedule, practiceRuns, reviewQueues, serializeBackup, storeAttempts, summarize, weekActivity, wrongQuestions } from "./learning.js";
 import { readMistakeRemovals, removeMistakesLocally } from "./mistake-removals.js";
@@ -56,6 +56,7 @@ const tabTiming = { duration: 310, easing: "cubic-bezier(.22, .75, .25, 1)" };
 const tabTapDuration = 390;
 const tabTapTiming = { duration: tabTapDuration, easing: "linear" };
 const tabTapPageTiming = { ...tabTiming, duration: tabTapDuration };
+const dragThreshold = 6;
 let navSelectionBox = "";
 let selectionTransition;
 let tabTransition;
@@ -203,9 +204,11 @@ function route() {
 const trainLink = topic => `#train/${topic}`;
 
 function answerRangeText(question) {
-  const range = acceptedAnswerRange(question);
+  const range = acceptedAnswerRange(question, 3);
   if (!range) return "";
-  return range.min === range.max ? displayDecimal(range.min) : `${displayDecimal(range.min)} 至 ${displayDecimal(range.max)}`;
+  const min = range.min.replace(/^-/, "−");
+  const max = range.max.replace(/^-/, "−");
+  return min === max ? min : `${min} 至 ${max}`;
 }
 
 
@@ -1072,7 +1075,9 @@ navigation.addEventListener("pointerdown", event => {
   suppressNavClick = false;
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       !navigation.hasAttribute("data-selection")) return;
+  const pill = navSelection.getBoundingClientRect();
   navGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    grabX: dragGrip(event.clientX, pill.left, pill.width), grabY: dragGrip(event.clientY, pill.top, pill.height),
     vertical: sideNavigation.matches, dragging: false };
   if (mobileNavigation.matches && !reduceMotion.matches && !reduceGlass.matches) {
     clearTimeout(navLightRelease);
@@ -1080,6 +1085,19 @@ navigation.addEventListener("pointerdown", event => {
     moveNavLight(event);
   }
 });
+
+function dragGrip(pointer, start, size) {
+  const fraction = (pointer - start) / size;
+  return fraction >= 0 && fraction <= 1 ? fraction : 0.5;
+}
+
+function dragPosition(position, min, max) {
+  if (max <= min) return min;
+  const edge = Math.max(min, Math.min(max, position));
+  if (reduceMotion.matches) return edge;
+  const overflow = position - edge;
+  return edge + 8 * overflow / (8 + Math.abs(overflow));
+}
 
 function nearestDragTarget(event, tabs) {
   let closest;
@@ -1101,7 +1119,7 @@ navigation.addEventListener("dragstart", event => event.preventDefault());
 navigation.addEventListener("pointermove", event => {
   if (event.pointerId === navLight?.pointer) moveNavLight(event);
   if (event.pointerId !== navGesture?.pointer) return;
-  const { vertical } = navGesture;
+  const { vertical, grabX, grabY } = navGesture;
   if (!navGesture.dragging) {
     const dx = Math.abs(event.clientX - navGesture.x);
     const dy = Math.abs(event.clientY - navGesture.y);
@@ -1112,7 +1130,7 @@ navigation.addEventListener("pointermove", event => {
       endNavLight(event);
       return;
     }
-    if (along < 10 || along <= across) return;
+    if (along < dragThreshold || along <= across) return;
     navGesture.dragging = true;
     suppressNavClick = true;
     selectionTransition?.cancel();
@@ -1121,21 +1139,21 @@ navigation.addEventListener("pointermove", event => {
     if (glassMounts.has(navSelection)) content.setAttribute("data-glisse-backdrop", "");
   }
   const tabs = navigationLinks.map(link => ({ link, bounds: link.getBoundingClientRect() }));
-  const { link: target, bounds } = nearestDragTarget(event, tabs);
+  const { link: target } = nearestDragTarget(event, tabs);
   const navBounds = navigation.getBoundingClientRect();
-  const pill = navSelection.getBoundingClientRect();
   const originX = navBounds.left + navigation.clientLeft;
   const originY = navBounds.top + navigation.clientTop;
+  const width = navSelection.offsetWidth;
+  const height = navSelection.offsetHeight;
   if (vertical) {
-    const top = Math.max(tabs[0].bounds.top,
-      Math.min(tabs.at(-1).bounds.bottom - pill.height, event.clientY - pill.height / 2));
+    const top = dragPosition(event.clientY - height * grabY, tabs[0].bounds.top, tabs.at(-1).bounds.bottom - height);
     navigation.style.setProperty("--nav-drag-y", `${top - originY}px`);
   } else {
-    const row = tabs.filter(tab => Math.abs(tab.bounds.top - bounds.top) < 1);
-    const left = Math.max(row[0].bounds.left,
-      Math.min(row.at(-1).bounds.right - pill.width, event.clientX - pill.width / 2));
+    const left = dragPosition(event.clientX - width * grabX,
+      Math.min(...tabs.map(tab => tab.bounds.left)), Math.max(...tabs.map(tab => tab.bounds.right)) - width);
+    const top = dragPosition(event.clientY - height * grabY, tabs[0].bounds.top, tabs.at(-1).bounds.top);
     navigation.style.setProperty("--nav-drag-x", `${left - originX}px`);
-    navigation.style.setProperty("--nav-drag-y", `${bounds.top - originY}px`);
+    navigation.style.setProperty("--nav-drag-y", `${top - originY}px`);
   }
   if (navGesture.target !== target) {
     navGesture.target?.removeAttribute("data-drag-target");
@@ -1249,7 +1267,9 @@ view.addEventListener("pointerdown", event => {
   const group = option?.parentElement;
   const selected = group?.matches(segmentOptions) && group.querySelector(selectedSegment);
   if (selected && !option.matches(disabledSegment)) {
-    segmentGesture = { group, selected, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+    const pill = (group.querySelector(".segment-glass-selection") ?? selected).getBoundingClientRect();
+    segmentGesture = { group, selected, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      grabX: dragGrip(event.clientX, pill.left, pill.width), grabY: dragGrip(event.clientY, pill.top, pill.height) };
   }
 });
 
@@ -1277,7 +1297,7 @@ view.addEventListener("pointermove", event => {
     const multiRow = Math.abs(options[0].bounds.top - options.at(-1).bounds.top) >= 1;
     const horizontal = event.pointerType === "touch" || !multiRow;
     if (horizontal && dy >= 10 && dy >= dx) { segmentGesture = undefined; return; }
-    if ((horizontal ? dx : Math.max(dx, dy)) < 10) return;
+    if ((horizontal ? dx : Math.max(dx, dy)) < dragThreshold || (horizontal && dx <= dy)) return;
     cancelAnimationFrame(segmentFrame);
     gesture.bounds = segmentBounds(group, group.querySelector(".segment-glass-selection") ?? selected);
     gesture.pill = segmentPill(group, gesture.bounds);
@@ -1285,16 +1305,13 @@ view.addEventListener("pointermove", event => {
     group.dataset.segmentDragging = "";
     suppressSegmentClick = true;
   }
-  const { bounds, pill } = gesture;
-  const { option: target, bounds: targetBounds } = nearestDragTarget(event, options);
-  const row = options.filter(item => Math.abs(item.bounds.top - targetBounds.top) < 1);
-  const first = row[0].bounds.left;
-  const last = row.at(-1).bounds.right;
-  const width = Math.min(bounds.width, last - first);
-  const left = Math.max(first, Math.min(last - width, event.clientX - width / 2));
+  const { bounds, pill, grabX, grabY } = gesture;
+  const { option: target } = nearestDragTarget(event, options);
+  const left = dragPosition(event.clientX - bounds.width * grabX,
+    Math.min(...options.map(item => item.bounds.left)), Math.max(...options.map(item => item.bounds.right)) - bounds.width);
+  const top = dragPosition(event.clientY - bounds.height * grabY, options[0].bounds.top, options.at(-1).bounds.top);
   const origin = group.getBoundingClientRect();
-  pill.style.width = `${width}px`;
-  pill.style.transform = `translate3d(${left - origin.left - group.clientLeft}px, ${targetBounds.top - origin.top - group.clientTop}px, 0)`;
+  pill.style.transform = `translate3d(${left - origin.left - group.clientLeft}px, ${top - origin.top - group.clientTop}px, 0)`;
   pill.style.setProperty("--segment-light-x", `${event.clientX - left}px`);
   if (target !== gesture.target) {
     gesture.target?.removeAttribute("data-segment-drag-target");

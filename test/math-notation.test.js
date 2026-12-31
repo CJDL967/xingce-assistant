@@ -5,13 +5,14 @@ import { displayAnswer, displayDecimal, formatFormula, formatMathText } from "..
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const escape = text => text.replace(/[&<>"]/g, character => entities[character]);
 
-test("答案显示最多三位小数，去掉末尾零并保留大数精度", () => {
+test("答案通常显示三位小数以内，必要时保留精度以通过判分", () => {
   assert.equal(displayDecimal("0.37949698"), "0.379");
   assert.equal(displayDecimal("0.40297102"), "0.403");
   assert.equal(displayDecimal("-0.0004"), "0");
   assert.equal(displayDecimal("-0.0005"), "−0.001");
   assert.equal(displayDecimal("9999999999999999.9995"), "10000000000000000");
   assert.equal(displayAnswer({ input: "numeric", answer: "100.000" }), "100");
+  assert.equal(displayAnswer({ input: "numeric", answer: "0.003448", tolerance: 2 }), "0.003448");
   assert.equal(displayAnswer({ answer: "1/3" }), "1/3");
 });
 

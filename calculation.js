@@ -309,12 +309,21 @@ function dataAnalysis(variant, random) {
       const high = int(low + 1, 290);
       const [a, b] = name === "fractionHigh" ? [high, low] : [low, high];
       const percent = name === "percent";
-      const answer = roundedDivision(a * (percent ? 100 : 1), b, 6);
+      const numerator = a * (percent ? 100 : 1);
+      const tolerance = 2;
+      const answer = roundedDivision(numerator, b, 6);
+      const standard = Math.round(Number(answer) * 1e6);
+      let places = percent ? 1 : 2;
+      let rounded = roundedDivision(numerator, b, places);
+      // Only recommend a precision that yields an answer within the scoring tolerance.
+      while (Math.abs(Math.round(Number(rounded) * 1e6) - standard) * 100 > standard * tolerance) {
+        rounded = roundedDivision(numerator, b, ++places);
+      }
       return {
         ...make(`${a}/${b} = □${percent ? "%" : ""}`, answer,
-          `${a} ÷ ${b}${percent ? " × 100%" : ""} ≈ ${roundedDivision(a * (percent ? 100 : 1), b, percent ? 1 : 3)}${percent ? "%" : ""}。`,
-          percent ? "填百分数的数值部分，建议写到小数后一位；允许误差 ±2%" : "填小数，建议写到小数点后 2–3 位；允许误差 ±2%"),
-        tolerance: 2, ...(name === "fractionLow" ? { initial: "0." } : {}),
+          `${a} ÷ ${b}${percent ? " × 100%" : ""} ≈ ${rounded}${percent ? "%" : ""}。`,
+          `${percent ? "填百分数的数值部分" : "填小数"}，建议保留 ${places} 位小数；允许误差 ±${tolerance}%`),
+        tolerance, ...(name === "fractionLow" ? { initial: "0." } : {}),
         formula: percent ? "百分比 = 分子 ÷ 分母 × 100%" : "分数值 = 分子 ÷ 分母",
       };
     }
